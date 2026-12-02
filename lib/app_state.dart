@@ -1,0 +1,462 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'ftp/entry.dart';
+import 'ftp/ftp_client.dart';
+import 'ftp/ftp_server.dart';
+import 'ftp/ftp_server_host.dart';
+import 'protocol/connection_info.dart';
+import 'protocol/control_server.dart';
+import 'protocol/pair_session.dart';
+import 'services/net_utils.dart';
+import 'services/platform_services.dart';
+import 'services/settings.dart';
+import 'transfers/hub.dart';
+import 'transfers/models.dart';
+import 'transfers/runner.dart';
+import 'transfers/worker.dart';
+
+enum ServerState { stopped, starting, running, error }
+
+/// Central controller: servers, pairing session, transfers. UI listens to this.
+class AppState extends ChangeNotifier implements PairHost, RunnerHost {
+  late final Settings settings;
+  @override
+  final TransferHub hub = TransferHub();
+  late final TransferRunner runner = TransferRunner(this);
+  final FtpServerHost _ftpHost = FtpServerHost();
+  final ControlServer _control = ControlServer();
+
+  ServerState serverState = ServerState.stopped;
+  String serverMessage = 'Server stopped';
+  String? lastError; // transient banner text for UI
+  String _host = '';
+  int _ftpPortActual = 0, _wsPort = 0;
+  String _password = '';
+  PairSession? _session;
+  bool pairing = false;
+  String pairingStatus = '';
+  String lastEnd = '';
+  String _tempDir = '';
+  String _logDir = '';
+  String defaultDeviceName = 'This device';
+  bool ready = false;
+  String _lastPeerName = '';
+  StreamSubscription? _evSub, _finSub;
+
+  final _folderChanged = StreamController<({bool remote, String path})>.broadcast();
+  Stream<({bool remote, String path})> get folderChanged => _folderChanged.stream;
+
+  // ---- init -------------------------------------------------------------------------------
+
+  /// Test hook: pretend this is the LAN address (e.g. 127.0.0.1) and use [baseDir] instead of plugin dirs.
+  String? lanOverride;
+
+  Future<void> init({String? baseDir}) async {
+    settings = await Settings.load();
+    try {
+      final di = DeviceInfoPlugin();
+      if (Platform.isAndroid) {
+        final a = await di.androidInfo;
+        defaultDeviceName = a.model;
+      } else if (Platform.isIOS) {
+        final i = await di.iosInfo;
+        defaultDeviceName = i.name.isNotEmpty ? i.name : i.model;
+      } else if (Platform.isWindows) {
+        defaultDeviceName = Platform.localHostname;
+      } else {
+        defaultDeviceName = Platform.localHostname;
+      }
+    } catch (_) {}
+    if (baseDir != null) {
+      _tempDir = p.join(baseDir, 'tmp');
+      _logDir = baseDir;
+    } else {
+      final tmp = await getTemporaryDirectory();
+      _tempDir = p.join(tmp.path, 'warpftp');
+      _logDir = (await getApplicationSupportDirectory()).path;
+    }
+    await Directory(_tempDir).create(recursive: true);
+    if (settings.sharedFolder.isEmpty || !Directory(settings.sharedFolder).existsSync()) {
+      settings.sharedFolder = baseDir != null ? p.join(baseDir, 'share') : await _defaultShared();
+    }
+    await Directory(settings.sharedFolder).create(recursive: true);
+    hub.root = settings.sharedFolder;
+    _finSub = hub.finished.listen(_onTransferFinished);
+    hub.addListener(notifyListeners);
+    ready = true;
+    notifyListeners();
+    if (settings.autoStart && baseDir == null) {
+      unawaited(startServer());
+    }
+  }
+
+  Future<String> _defaultShared() async {
+    try {
+      if (Platform.isAndroid) {
+        final d = await getExternalStorageDirectory();
+        if (d != null) return p.join(d.path, 'WarpFTP');
+      }
+      if (Platform.isIOS) {
+        return (await getApplicationDocumentsDirectory()).path;
+      }
+      final d = await getDownloadsDirectory();
+      if (d != null) return p.join(d.path, 'WarpFTP');
+    } catch (_) {}
+    return p.join((await getApplicationDocumentsDirectory()).path, 'WarpFTP');
+  }
+
+  @override
+  String get deviceName => settings.deviceName.trim().isEmpty ? defaultDeviceName : settings.deviceName.trim();
+
+  // ---- server -----------------------------------------------------------------------------
+
+  ConnectionInfo? get connection => serverState == ServerState.running ? ConnectionInfo(_host, _ftpPortActual, 'warp', _password, _wsPort) : null;
+  bool get serverRunning => serverState == ServerState.running;
+  String get sharedFolder => settings.sharedFolder;
+  bool get isPaired => _session?.isPaired ?? false;
+  String get peerName => _session?.peerName ?? '';
+  String? get peerHost => _session?.peerHost;
+  String get ftpUrl => 'ftp://warp:$_password@$_host:$_ftpPortActual/';
+
+  Future<void> startServer() async {
+    if (serverState == ServerState.starting || serverState == ServerState.running) return;
+    serverState = ServerState.starting;
+    serverMessage = 'Starting server…';
+    notifyListeners();
+    try {
+      final ip = lanOverride ?? await findLanAddress();
+      if (ip == null) throw const SocketException('No network connection found. Connect to Wi-Fi and try again.');
+      _password = _newPassword();
+      final root = settings.sharedFolder;
+      await Directory(root).create(recursive: true);
+      hub.root = root;
+      final ftpPort = await findFreePort(settings.port);
+      _ftpPortActual = await _ftpHost.start(root: root, user: 'warp', password: _password, lanIp: ip, port: ftpPort);
+      _evSub?.cancel();
+      _evSub = _ftpHost.events.listen(_onFtpEvent);
+      final wsPort = await findFreePort(_ftpPortActual + 1);
+      _control
+        ..hasSession = (() => _session != null)
+        ..onPeer = _onIncomingPeer;
+      _wsPort = await _control.start(wsPort, _password);
+      _host = ip;
+      serverState = ServerState.running;
+      serverMessage = 'Ready - scan with another WarpFTP';
+      if (settings.keepAwake) {
+        try {
+          await WakelockPlus.enable();
+        } catch (_) {}
+      }
+      await PlatformServices.instance.onServerStarted(this);
+    } catch (e) {
+      serverState = ServerState.error;
+      serverMessage = e is SocketException ? e.message : 'Couldn\'t start the server: $e';
+      await _ftpHost.stop();
+      await _control.stop();
+    }
+    notifyListeners();
+  }
+
+  Future<void> stopServer() async {
+    await disconnect();
+    await _ftpHost.stop();
+    await _control.stop();
+    _evSub?.cancel();
+    serverState = ServerState.stopped;
+    serverMessage = 'Server stopped';
+    try {
+      await WakelockPlus.disable();
+    } catch (_) {}
+    await PlatformServices.instance.onServerStopped();
+    notifyListeners();
+  }
+
+  /// Called when Wi-Fi changes: if the address we advertised is gone, stop the server.
+  Future<void> onNetworkChanged() async {
+    if (serverState != ServerState.running) return;
+    final ip = await findLanAddress();
+    if (ip != _host) {
+      await stopServer();
+      serverState = ServerState.error;
+      serverMessage = ip == null ? 'Wi-Fi connection lost. Reconnect and start the server again.' : 'Network changed. Restart the server for a new code.';
+      notifyListeners();
+    }
+  }
+
+  static String _newPassword() {
+    final r = Random.secure();
+    return List.generate(4, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  Future<void> changeSharedFolder(String path) async {
+    settings.sharedFolder = path;
+    hub.root = path;
+    if (serverRunning) {
+      final wasPaired = isPaired;
+      await stopServer();
+      await startServer();
+      if (wasPaired) lastEnd = 'Shared folder changed - pair again.';
+    }
+    notifyListeners();
+  }
+
+  // ---- third-party ftp clients ------------------------------------------------------------
+
+  void _onFtpEvent(FtpServerEvent e) {
+    if (e.remoteIp == peerHost) return; // the paired WarpFTP reports its own transfers
+    if (e.kind == 'begin') {
+      hub.beginExternal(e.id, e.cmd == 'RETR', e.path);
+    } else {
+      hub.endExternal(e.id, e.ok);
+      if (e.cmd != 'RETR') _folderChanged.add((remote: false, path: p.posix.dirname(e.path)));
+    }
+  }
+
+  void _onTransferFinished(TransferItem t) {
+    if (t.isMirror) {
+      // the peer finished sending into our share: refresh the folder it landed in
+      if (!t.outgoing && t.destDir.isNotEmpty) _folderChanged.add((remote: false, path: t.destDir));
+      return;
+    }
+    if (t.outgoing) {
+      _folderChanged.add((remote: true, path: t.destDir));
+    } else {
+      _folderChanged.add((remote: false, path: t.destDir));
+    }
+    PlatformServices.instance.notifyTransferDone(t, true);
+  }
+
+  // ---- pairing ----------------------------------------------------------------------------
+
+  void _onIncomingPeer(WebSocket ws, String ip) {
+    if (_session != null) {
+      ws.close();
+      return;
+    }
+    lastEnd = '';
+    final s = PairSession(ws, ip, true, this);
+    _session = s;
+    s.start();
+    pairingStatus = 'Pairing…';
+    notifyListeners();
+  }
+
+  /// Initiator side: connect to the device described by [info]. Throws a friendly message on failure.
+  Future<void> connect(ConnectionInfo info) async {
+    if (_session != null) throw 'Already paired. Unpair first.';
+    pairing = true;
+    pairingStatus = 'Starting this device…';
+    notifyListeners();
+    try {
+      if (!serverRunning) {
+        await startServer();
+        if (!serverRunning) throw serverMessage;
+      }
+      pairingStatus = 'Connecting…';
+      notifyListeners();
+      WebSocket ws;
+      try {
+        ws = await WebSocket.connect('ws://${info.host}:${info.wsPort}/warp?key=${Uri.encodeQueryComponent(info.pass)}')
+            .timeout(const Duration(seconds: 8));
+        ws.pingInterval = null;
+      } catch (e) {
+        final m = e.toString();
+        throw m.contains('409')
+            ? 'That device is already paired with another device.'
+            : m.contains('401')
+                ? 'The connection string was rejected (wrong or out of date).'
+                : 'Couldn\'t reach that device: ${e is TimeoutException ? 'timed out' : m.replaceFirst('WebSocketException: ', '')}';
+      }
+      if (_session != null) {
+        ws.close();
+        throw 'Already paired.';
+      }
+      lastEnd = '';
+      final s = PairSession(ws, info.host, false, this);
+      _session = s;
+      pairingStatus = 'Exchanging keys…';
+      notifyListeners();
+      s.start();
+      if (!await s.pairedFuture) throw s.endReason.isEmpty ? 'Pairing failed.' : s.endReason;
+    } finally {
+      pairing = false;
+      pairingStatus = '';
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnect() async {
+    final s = _session;
+    if (s != null) await s.close('Unpaired');
+  }
+
+  // ---- PairHost ---------------------------------------------------------------------------
+
+  @override
+  int get ftpPort => _ftpPortActual;
+  @override
+  String get ftpUser => 'warp';
+  @override
+  String get ftpPass => _password;
+  @override
+  PairSession? get session => _session;
+
+  @override
+  void onSessionChanged() {
+    serverMessage = isPaired ? 'Paired with $peerName' : serverMessage;
+    PlatformServices.instance.hapticSuccess();
+    if (isPaired) {
+      if (_lastPeerName == peerName) runner.resumeAllPaused(); // same device came back: auto-resume
+      _lastPeerName = peerName;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void onSessionEnded(PairSession s) {
+    if (_session == s) _session = null;
+    lastEnd = s.endReason;
+    runner.pauseAll(s.endReason);
+    if (serverRunning) serverMessage = 'Ready - scan with another WarpFTP';
+    notifyListeners();
+  }
+
+  @override
+  void onXfer(Map<String, dynamic> m) => hub.applyRemote(m);
+
+  @override
+  void onBundleRequest(Map<String, dynamic> m, Future<void> Function(Map<String, dynamic>) reply) async {
+    final id = (m['id'] as String?) ?? '';
+    var err = '';
+    hub.setMirrorPhase(id, 'Preparing…');
+    try {
+      final zip = _jail(m['zip'] as String);
+      final items = <Map<String, Object?>>[
+        for (final i in (m['items'] as List)) {'path': _jail(i['path'] as String), 'isDir': i['isDir'] as bool, 'name': i['name'] as String}
+      ];
+      final part = '$zip.part';
+      final task = await IsolateTask.spawn(packWorker, {'zip': part, 'items': items});
+      final r = await task.result;
+      if (r['t'] != 'done') throw WorkerError('other', 0, (r['msg'] as String?) ?? 'pack failed');
+      await File(part).rename(zip);
+    } catch (e) {
+      err = e.toString();
+    }
+    hub.setMirrorPhase(id, '');
+    await reply({'type': 'bundled', 'id': id, 'error': err});
+  }
+
+  @override
+  void onUnbundleRequest(Map<String, dynamic> m, Future<void> Function(Map<String, dynamic>) reply) async {
+    final id = (m['id'] as String?) ?? '';
+    var err = '';
+    hub.setMirrorPhase(id, 'Unpacking…');
+    try {
+      final zip = _jail(m['zip'] as String);
+      final dest = _jail(m['dest'] as String);
+      final task = await IsolateTask.spawn(unpackWorker, {'zip': zip, 'dest': dest});
+      final r = await task.result;
+      if (r['t'] != 'done') throw WorkerError('other', 0, (r['msg'] as String?) ?? 'unpack failed');
+      try {
+        File(zip).deleteSync();
+      } catch (_) {}
+      _folderChanged.add((remote: false, path: m['dest'] as String));
+    } catch (e) {
+      err = e.toString();
+    }
+    hub.setMirrorPhase(id, '');
+    await reply({'type': 'unbundled', 'id': id, 'error': err});
+  }
+
+  /// FTP path -> local path inside the share; throws if it would escape.
+  String _jail(String ftpPath) {
+    final root = p.normalize(p.absolute(settings.sharedFolder));
+    final rel = ftpPath.replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
+    final full = p.normalize(p.join(root, rel));
+    if (full != root && !p.isWithin(root, full)) throw const FormatException('Path escapes the shared folder');
+    return full;
+  }
+
+  // ---- RunnerHost -------------------------------------------------------------------------
+
+  @override
+  int get limitBytesPerSec => settings.limitBytesPerSec;
+  @override
+  String get tempDir => _tempDir;
+
+  @override
+  void notifyPeer(TransferItem t, String state, {String error = ''}) {
+    final s = _session;
+    if (s == null || !s.isPaired) return;
+    s.notify({
+      'type': 'xfer',
+      'id': t.id,
+      'state': state,
+      'name': t.name,
+      'dir': t.outgoing ? 'up' : 'down',
+      'total': t.total,
+      'bytes': t.transferred,
+      'percent': t.percent,
+      'speed': t.speed,
+      'eta': t.eta,
+      'error': error,
+      'phase': t.phase,
+      'dest': t.outgoing ? t.destDir : '',
+    });
+  }
+
+  @override
+  void logError(TransferItem t, Object e) {
+    try {
+      File(p.join(_logDir, 'transfers.log')).writeAsStringSync(
+          '${DateTime.now().toIso8601String()} ${t.outgoing ? 'Outgoing' : 'Incoming'} ${t.name}\n$e\n\n',
+          mode: FileMode.append);
+    } catch (_) {}
+  }
+
+  String get logPath => p.join(_logDir, 'transfers.log');
+
+  // ---- remote file operations (control FTP client) -----------------------------------------
+
+  Future<List<FtpEntry>> listRemote(String path) async {
+    final s = _session;
+    if (s == null || !s.isPaired) throw StateError('Not paired');
+    return s.use((c) => c.list(path));
+  }
+
+  Future<T> remote<T>(Future<T> Function(FtpClient c) op) {
+    final s = _session;
+    if (s == null || !s.isPaired) throw StateError('Not paired');
+    return s.use(op);
+  }
+
+  String logText() {
+    try {
+      return File(logPath).readAsStringSync();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  String encodeInfo() => connection?.encode() ?? '';
+
+  @override
+  void dispose() {
+    _evSub?.cancel();
+    _finSub?.cancel();
+    super.dispose();
+  }
+
+  // for tests
+  @visibleForTesting
+  static String jsonOf(Map m) => jsonEncode(m);
+}

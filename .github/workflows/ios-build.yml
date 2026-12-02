@@ -1,0 +1,135 @@
+name: iOS Build (Unsigned IPA)
+
+on:
+  push:
+    branches: [master, main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch:
+
+# Queue runs instead of cancelling so an upload / index.json update is never cut off halfway
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BUCKET: ios-appfeed-bucket
+  API_BASE: https://ios-appfeed-api-337266618295.asia-southeast1.run.app
+  FEED_KEY: ${{ secrets.FEED_KEY }}
+  ICON_URL: https://storage.googleapis.com/ios-appfeed-bucket/ipa/warpftp.png
+  APP_SLUG: warpftp
+  APP_NAME: WarpFTP
+  BUNDLE_ID: com.warpftp.warpftp
+  DEVELOPER: Sangeeth Nandakumar
+  APP_DESCRIPTION: Fast Wi-Fi file sharing between your phone and PC
+  FEED_NAME: Personal Apps
+  FEED_ID: com.twileloop.personal
+
+jobs:
+  build:
+    name: Build and publish
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Read version
+        id: ver
+        run: |
+          BASE=$(tr -d ' \t\n\r' < VERSION 2>/dev/null || echo 0.1.0)
+          MAJOR_MINOR=$(echo "$BASE" | cut -d. -f1,2)
+          echo "ver=${MAJOR_MINOR}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS App (unsigned)
+        run: |
+          flutter build ios --release --no-codesign \
+            --build-name=${{ steps.ver.outputs.ver }} \
+            --build-number=${{ github.run_number }}
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          mkdir -p Payload dist
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          IPA="${APP_SLUG}-${{ steps.ver.outputs.ver }}-${{ github.run_number }}.ipa"
+          zip -qq -r "dist/$IPA" Payload
+          echo "ipa=$IPA" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/$IPA"
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Upload IPA to GCS
+        run: |
+          gcloud storage cp "dist/${{ steps.package.outputs.ipa }}" \
+            "gs://$BUCKET/ipa/${{ steps.package.outputs.ipa }}"
+
+      - name: Update feed index.json
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.ver }}"
+          BUILD="${{ github.run_number }}"
+          IPA="${{ steps.package.outputs.ipa }}"
+          URL="$API_BASE/feed/$FEED_KEY/ipa/$IPA"
+          SIZE=$(wc -c < "dist/$IPA" | tr -d ' ')
+          DATE=$(date -u +%Y-%m-%d)
+          FEED="gs://$BUCKET/feeds/ios/index.json"
+
+          # Fetch the current feed, or start a new one on first run
+          if ! gcloud storage cp "$FEED" index.json 2>/dev/null; then
+            jq -n --arg n "$FEED_NAME" --arg i "$FEED_ID" \
+              '{name:$n, identifier:$i, apps:[]}' > index.json
+          fi
+
+          jq --arg bid "$BUNDLE_ID" --arg name "$APP_NAME" --arg dev "$DEVELOPER" \
+             --arg desc "$APP_DESCRIPTION" --arg icon "$ICON_URL" --arg v "$VER" --arg b "$BUILD" \
+             --arg d "$DATE" --arg u "$URL" --argjson s "$SIZE" '
+            .apps |= (if any(.[]; .bundleIdentifier == $bid) then . else
+              . + [{name:$name, bundleIdentifier:$bid, developerName:$dev,
+                    localizedDescription:$desc, iconURL:$icon, versions:[]}] end)
+            | .apps |= map(if .bundleIdentifier == $bid then
+                .name = $name
+                | .developerName = $dev
+                | .localizedDescription = $desc
+                | .iconURL = $icon
+                | .version = $v
+                | .versionDate = $d
+                | .downloadURL = $u
+                | .size = $s
+                | .versions = ([{version:$v, buildVersion:$b, date:$d, downloadURL:$u, size:$s}]
+                                + (.versions | map(select(.version != $v))) | .[:10])
+              else . end)' index.json > index.new.json
+
+          jq . index.new.json
+          gcloud storage cp index.new.json "$FEED" \
+            --content-type=application/json \
+            --cache-control="no-cache, max-age=0"

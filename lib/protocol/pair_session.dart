@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../ftp/ftp_client.dart';
+import '../services/app_log.dart';
 
 /// Callbacks into the app for everything the session does not handle itself.
 abstract class PairHost {
@@ -48,7 +49,10 @@ class PairSession {
 
   void start() {
     _ws.listen(_onData, onDone: () => close('The other device disconnected', sendBye: false),
-        onError: (_) => close('Connection lost', sendBye: false), cancelOnError: true);
+        onError: (e, st) {
+          appLog.error('pairing', e, st, 'WebSocket error');
+          close('Connection lost', sendBye: false);
+        }, cancelOnError: true);
     _send({
       'type': 'hello',
       'v': 1,
@@ -137,7 +141,8 @@ class PairSession {
       _localReady = true;
       _send({'type': 'ready'});
       _check();
-    } catch (e) {
+    } catch (e, st) {
+      appLog.error('pairing', e, st, 'FTP client could not connect to $peerHost:$port');
       close('Couldn\'t reach the other device\'s file server: ${_short(e)}');
     }
   }

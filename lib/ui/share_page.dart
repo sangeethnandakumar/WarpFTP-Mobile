@@ -7,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app_state.dart';
 import '../protocol/connection_info.dart';
+import '../services/app_log.dart';
 import '../services/platform_services.dart';
 import 'scan_page.dart';
 import 'widgets.dart';
@@ -79,7 +80,8 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     setState(() => _clipCode = null);
     try {
       await app.connect(info);
-    } catch (e) {
+    } catch (e, st) {
+      appLog.error('pairing', e, st, 'Connect failed');
       PlatformServices.instance.hapticError();
       _toast(e.toString());
     }
@@ -213,7 +215,8 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
         if (!Directory(path).existsSync()) return;
         await app.changeSharedFolder(path);
       }
-    } catch (e) {
+    } catch (e, st) {
+      appLog.error('share', e, st, 'Changing shared folder failed');
       _toast('Couldn\'t change the folder: $e');
     }
   }

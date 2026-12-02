@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
@@ -6,20 +8,33 @@ import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'app_state.dart';
+import 'services/app_log.dart';
 import 'services/platform_services.dart';
 import 'ui/files_page.dart';
+import 'ui/logs_page.dart';
 import 'ui/onboarding.dart';
 import 'ui/settings_page.dart';
 import 'ui/share_page.dart';
 import 'ui/transfers_page.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  FlutterForegroundTask.initCommunicationPort();
-  final app = AppState();
-  await PlatformServices.instance.init();
-  await app.init();
-  runApp(WarpApp(app: app));
+  runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    FlutterError.onError = (d) {
+      appLog.error('flutter', d.exception, d.stack, d.context?.toDescription() ?? 'Framework error');
+      FlutterError.presentError(d);
+    };
+    PlatformDispatcher.instance.onError = (e, st) {
+      appLog.error('unhandled', e, st);
+      return true;
+    };
+    FlutterForegroundTask.initCommunicationPort();
+    final app = AppState();
+    await PlatformServices.instance.init();
+    await app.init();
+    appLog.info('app', 'WarpFTP started on ${Platform.operatingSystem}');
+    runApp(WarpApp(app: app));
+  }, (e, st) => appLog.error('unhandled', e, st));
 }
 
 class WarpApp extends StatefulWidget {
@@ -134,6 +149,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           if (paired) ('Files', Icons.folder_outlined, Icons.folder_rounded, () => FilesPage(app: app)),
           if (paired) ('Transfers', Icons.swap_vert_outlined, Icons.swap_vert_rounded, () => TransfersPage(app: app)),
           ('Settings', Icons.settings_outlined, Icons.settings_rounded, () => SettingsPage(app: app, onTheme: widget.onTheme)),
+          ('Logs', Icons.bug_report_outlined, Icons.bug_report_rounded, () => const LogsPage()),
         ];
         final idx = _index.clamp(0, dests.length - 1);
         return Scaffold(

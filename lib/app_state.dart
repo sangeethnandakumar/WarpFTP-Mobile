@@ -16,6 +16,7 @@ import 'ftp/ftp_server_host.dart';
 import 'protocol/connection_info.dart';
 import 'protocol/control_server.dart';
 import 'protocol/pair_session.dart';
+import 'services/app_log.dart';
 import 'services/net_utils.dart';
 import 'services/platform_services.dart';
 import 'services/settings.dart';
@@ -145,10 +146,12 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
       _evSub = _ftpHost.events.listen(_onFtpEvent);
       final wsPort = await findFreePort(_ftpPortActual + 1);
       _control
+        ..onLog = appLog.add
         ..hasSession = (() => _session != null)
         ..onPeer = _onIncomingPeer;
       _wsPort = await _control.start(wsPort, _password);
       _host = ip;
+      appLog.info('server', 'Server running on $ip: FTP $_ftpPortActual, WS $_wsPort, sharing ${settings.sharedFolder}');
       serverState = ServerState.running;
       serverMessage = 'Ready - scan with another WarpFTP';
       if (settings.keepAwake) {
@@ -157,7 +160,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
         } catch (_) {}
       }
       await PlatformServices.instance.onServerStarted(this);
-    } catch (e) {
+    } catch (e, st) {
+      appLog.error('server', e, st, 'Server start failed');
       serverState = ServerState.error;
       serverMessage = e is SocketException ? e.message : 'Couldn\'t start the server: $e';
       await _ftpHost.stop();
@@ -268,7 +272,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
         ws = await WebSocket.connect('ws://${info.host}:${info.wsPort}/warp?key=${Uri.encodeQueryComponent(info.pass)}')
             .timeout(const Duration(seconds: 8));
         ws.pingInterval = null;
-      } catch (e) {
+      } catch (e, st) {
+        appLog.error('pairing', e, st, 'WebSocket connect to ${info.host}:${info.wsPort} failed');
         final m = e.toString();
         throw m.contains('409')
             ? 'That device is already paired with another device.'
@@ -325,6 +330,7 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   void onSessionEnded(PairSession s) {
     if (_session == s) _session = null;
     lastEnd = s.endReason;
+    appLog.warn('pairing', 'Session ended: ${s.endReason}');
     runner.pauseAll(s.endReason);
     if (serverRunning) serverMessage = 'Ready - scan with another WarpFTP';
     notifyListeners();
@@ -348,8 +354,9 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
       final r = await task.result;
       if (r['t'] != 'done') throw WorkerError('other', 0, (r['msg'] as String?) ?? 'pack failed');
       await File(part).rename(zip);
-    } catch (e) {
+    } catch (e, st) {
       err = e.toString();
+      appLog.error('bundle', e, st, 'Packing bundle for peer failed');
     }
     hub.setMirrorPhase(id, '');
     await reply({'type': 'bundled', 'id': id, 'error': err});
@@ -370,8 +377,9 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
         File(zip).deleteSync();
       } catch (_) {}
       _folderChanged.add((remote: false, path: m['dest'] as String));
-    } catch (e) {
+    } catch (e, st) {
       err = e.toString();
+      appLog.error('bundle', e, st, 'Unpacking bundle from peer failed');
     }
     hub.setMirrorPhase(id, '');
     await reply({'type': 'unbundled', 'id': id, 'error': err});
@@ -415,7 +423,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   }
 
   @override
-  void logError(TransferItem t, Object e) {
+  void logError(TransferItem t, Object e, StackTrace st) {
+    appLog.add(LogLevel.error, 'transfer', '${t.outgoing ? 'Upload' : 'Download'} "${t.name}" failed: $e', e is WorkerError && e.stack != null ? '${e.stack}\n--- UI side ---\n$st' : st);
     try {
       File(p.join(_logDir, 'transfers.log')).writeAsStringSync(
           '${DateTime.now().toIso8601String()} ${t.outgoing ? 'Outgoing' : 'Incoming'} ${t.name}\n$e\n\n',

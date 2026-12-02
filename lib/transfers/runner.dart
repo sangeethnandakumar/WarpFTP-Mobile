@@ -17,7 +17,7 @@ abstract class RunnerHost {
   int get limitBytesPerSec;
   String get tempDir;
   void notifyPeer(TransferItem t, String state, {String error = ''});
-  void logError(TransferItem t, Object e);
+  void logError(TransferItem t, Object e, StackTrace st);
 }
 
 typedef _Work = Future<void> Function(TransferItem item, bool resume, _JobCtl ctl);
@@ -271,7 +271,7 @@ class TransferRunner {
       release();
       _hub.complete(item, true);
       host.notifyPeer(item, 'done');
-    } catch (e) {
+    } catch (e, st) {
       release();
       if (e is CancelledException || ctl.cancel.isCancelled) {
         final paused = ctl.pauseRequested;
@@ -279,7 +279,7 @@ class TransferRunner {
         host.notifyPeer(item, paused ? 'pause' : 'stop');
       } else {
         final text = describeError(e);
-        host.logError(item, e);
+        host.logError(item, e, st);
         _hub.complete(item, false, text);
         host.notifyPeer(item, 'fail', error: text);
       }
@@ -320,7 +320,7 @@ class TransferRunner {
       case 'cancelled':
         throw CancelledException();
       default:
-        throw WorkerError(r['kind'] as String, r['code'] as int, r['msg'] as String);
+        throw WorkerError(r['kind'] as String, r['code'] as int, r['msg'] as String, r['stack'] as String?);
     }
   }
 
@@ -368,7 +368,8 @@ class WorkerError implements Exception {
   final String kind;
   final int code;
   final String msg;
-  WorkerError(this.kind, this.code, this.msg);
+  final String? stack;
+  WorkerError(this.kind, this.code, this.msg, [this.stack]);
   @override
   String toString() => msg;
 }

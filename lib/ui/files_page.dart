@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../app_state.dart';
 import '../core/format.dart';
 import '../ftp/entry.dart';
+import '../services/app_log.dart';
 import '../services/platform_services.dart';
 import '../transfers/zip.dart';
 import 'widgets.dart';
@@ -260,7 +261,8 @@ class _FilePaneState extends State<FilePane> {
         app.settings.lastLocalDir = _path;
         widget.localDir.value = _path;
       }
-    } catch (e) {
+    } catch (e, st) {
+      appLog.error(remote ? 'files-remote' : 'files-local', e, st, 'Listing $_path failed');
       if (gen != _gen || !mounted) return;
       setState(() {
         _loading = false;
@@ -377,7 +379,8 @@ class _FilePaneState extends State<FilePane> {
         e.isDir ? await Directory(from).rename(to) : await File(from).rename(to);
       }
       await _load(silent: true);
-    } catch (ex) {
+    } catch (ex, st) {
+      appLog.error('files', ex, st, 'Rename failed');
       _toast('Rename failed: $ex');
     }
   }
@@ -409,7 +412,8 @@ class _FilePaneState extends State<FilePane> {
       }
       setState(() => _sel.clear());
       await _load(silent: true);
-    } catch (ex) {
+    } catch (ex, st) {
+      appLog.error('files', ex, st, 'Delete failed');
       _toast('Delete failed: $ex');
     }
   }
@@ -515,7 +519,8 @@ class _FilePaneState extends State<FilePane> {
       final items = [for (final f in r) if (f.path != null) BundleItem(f.path!, false, f.name)];
       app.runner.uploadMany(items, widget.remoteDir.value);
       _toast('Sending ${items.length} file${items.length == 1 ? '' : 's'}');
-    } catch (e) {
+    } catch (e, st) {
+      appLog.error('files', e, st, 'File picker failed');
       _toast('Couldn\'t pick files: $e');
     }
   }

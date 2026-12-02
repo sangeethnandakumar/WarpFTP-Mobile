@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../services/app_log.dart';
+
 const _wsGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 String wsAcceptKey(String key) => base64.encode(sha1.convert(utf8.encode(key + _wsGuid)).bytes);
@@ -16,6 +18,8 @@ class ControlServer {
   bool Function() hasSession = () => false;
   /// Called with the upgraded WebSocket and the peer's IPv4 address.
   void Function(WebSocket ws, String remoteIp)? onPeer;
+
+  void Function(LogLevel level, String tag, String message, [Object? stack])? onLog;
 
   int get port => _server?.port ?? 0;
 
@@ -51,14 +55,17 @@ class ControlServer {
     try {
       final wsKey = r.headers.value('sec-websocket-key');
       if (r.method != 'GET' || wsKey == null || wsKey.trim().isEmpty) {
+        onLog?.call(LogLevel.warn, 'ws-server', 'Rejected (400) request from ${r.connectionInfo?.remoteAddress.address}: not a WebSocket upgrade');
         await _reply(r, 400);
         return;
       }
       if (r.uri.queryParameters['key'] != key) {
+        onLog?.call(LogLevel.warn, 'ws-server', 'Rejected (401) from ${r.connectionInfo?.remoteAddress.address}: wrong key');
         await _reply(r, 401);
         return;
       }
       if (hasSession()) {
+        onLog?.call(LogLevel.warn, 'ws-server', 'Rejected (409) from ${r.connectionInfo?.remoteAddress.address}: already paired');
         await _reply(r, 409);
         return;
       }
@@ -74,7 +81,8 @@ class ControlServer {
       final ws = WebSocket.fromUpgradedSocket(sock, serverSide: true);
       ws.pingInterval = null; // app-level ping/pong only
       onPeer?.call(ws, ip);
-    } catch (_) {
+    } catch (e, st) {
+      onLog?.call(LogLevel.error, 'ws-server', 'Upgrade failed: $e', st);
       try {
         r.response.close();
       } catch (_) {}

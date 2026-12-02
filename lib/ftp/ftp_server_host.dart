@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import '../services/app_log.dart';
 import 'ftp_server.dart';
 
 /// Runs [FtpServer] in its own isolate so file pumping never janks the UI.
@@ -31,6 +32,9 @@ class FtpServerHost {
             if (!ready.isCompleted) ready.complete(m['port'] as int);
           case 'error':
             if (!ready.isCompleted) ready.completeError(m['msg'] as String);
+          case 'log':
+            final lvl = m['level'] as String;
+            appLog.add(lvl == 'error' ? LogLevel.error : lvl == 'warn' ? LogLevel.warn : LogLevel.info, 'ftp-server', m['msg'] as String, m['stack']);
           case 'ev':
             _events.add(FtpServerEvent(m['kind'], m['id'], m['cmd'], m['path'], m['ip'], m['ok']));
         }
@@ -66,6 +70,7 @@ class FtpServerHost {
       user: a['user'],
       password: a['pass'],
       lanIp: a['ip'],
+      onLog: (l, msg, [st]) => tx.send({'t': 'log', 'level': l, 'msg': msg, 'stack': st}),
       onEvent: (e) => tx.send({'t': 'ev', 'kind': e.kind, 'id': e.id, 'cmd': e.cmd, 'path': e.path, 'ip': e.remoteIp, 'ok': e.ok}),
     );
     try {
@@ -79,6 +84,7 @@ class FtpServerHost {
       tx.send({'t': 'port', 'port': port, 'cmd': cmd.sendPort});
     } catch (e) {
       tx.send({'t': 'error', 'msg': e.toString()});
+      tx.send({'t': 'log', 'level': 'error', 'msg': 'FTP server failed to start: $e', 'stack': StackTrace.current.toString()});
     }
   }
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../protocol/connection_info.dart';
+import '../services/app_log.dart';
 import '../services/platform_services.dart';
 
 /// In-app QR scanner with a viewfinder. Pops with the code text on a valid WarpFTP code.
@@ -63,10 +64,13 @@ class _ScanPageState extends State<ScanPage> with SingleTickerProviderStateMixin
               MobileScanner(
                 controller: _ctl,
                 onDetect: _onDetect,
-                errorBuilder: (c, e) => Center(
+                errorBuilder: (c, e) {
+                  appLog.error('camera', e.errorDetails?.message ?? e.errorCode.name, StackTrace.current, 'Scanner error (${e.errorCode.name})');
+                  return Center(
                     child: Padding(
                         padding: const EdgeInsets.all(32),
-                        child: Text('Camera unavailable (${e.errorCode.name}). Check the camera permission in Settings.', style: const TextStyle(color: Colors.white), textAlign: TextAlign.center))),
+                        child: Text('Camera unavailable (${e.errorCode.name}). Check the camera permission in Settings.', style: const TextStyle(color: Colors.white), textAlign: TextAlign.center)));
+                },
               ),
               LayoutBuilder(builder: (c, box) {
                 final side = box.maxWidth * 0.68;

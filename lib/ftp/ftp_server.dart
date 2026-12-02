@@ -26,6 +26,8 @@ class FtpServer {
   final String lanIp;
   final int pasvMin, pasvMax;
   final void Function(FtpServerEvent)? onEvent;
+  /// level: info | warn | error
+  final void Function(String level, String message, [String? stack])? onLog;
   final int maxConnections;
   final Duration idleTimeout;
 
@@ -41,6 +43,7 @@ class FtpServer {
     this.pasvMin = 0,
     this.pasvMax = 0,
     this.onEvent,
+    this.onLog,
     this.maxConnections = 64,
     this.idleTimeout = const Duration(minutes: 10),
   });
@@ -202,7 +205,8 @@ class _Session {
     await for (final line in _queue.stream) {
       try {
         await _handle(line);
-      } catch (e) {
+      } catch (e, st) {
+        srv.onLog?.call('error', 'FTP command failed ($line) from $remoteIp: $e', st.toString());
         _reply('451 Local error: ${e.toString().split('\n').first}');
       }
       if (_closed) break;
@@ -232,6 +236,7 @@ class _Session {
           _reply('230 Logged in');
         } else {
           authed = false;
+          srv.onLog?.call('warn', 'FTP login rejected from $remoteIp (user "$pendingUser")');
           _reply('530 Login incorrect');
         }
         return;
@@ -387,7 +392,8 @@ class _Session {
           try {
             await Directory(p).create(recursive: true);
             _reply('257 "${srv.ftpPathOf(cwd, arg)}" created');
-          } catch (e) {
+          } catch (e, st) {
+            srv.onLog?.call('error', 'MKD cannot create $p: ${_why(e)}', st.toString());
             _reply('550 Cannot create directory: ${_why(e)} [$p]');
           }
         }
@@ -571,7 +577,8 @@ class _Session {
       tuneSocket(s);
       _activeData = s;
       return s;
-    } catch (_) {
+    } catch (e, st) {
+      srv.onLog?.call('error', 'FTP data connection failed for $remoteIp: $e', st.toString());
       _dropPasv();
       _reply('425 Can\'t open data connection');
       return null;
@@ -590,6 +597,7 @@ class _Session {
     final dir = Directory(localPath);
     if (!await dir.exists()) {
       _lastListError = 'not found: $localPath';
+      srv.onLog?.call('error', 'Listing failed, folder not found: $localPath');
       return null;
     }
     final out = <FtpEntry>[];
@@ -777,7 +785,8 @@ class _Session {
       } else {
         sink = file.openWrite();
       }
-    } catch (e) {
+    } catch (e, st) {
+      srv.onLog?.call('error', 'STOR cannot create $p: ${_why(e)}', st.toString());
       _reply('550 Cannot create file: ${_why(e)} [$p]');
       return;
     }
@@ -799,7 +808,8 @@ class _Session {
       await sink.addStream(data);
       await sink.flush();
       ok = !_abortRequested;
-    } on FileSystemException catch (e) {
+    } on FileSystemException catch (e, st) {
+      srv.onLog?.call('error', 'STOR write failed for $ftpPath: ${_why(e)}', st.toString());
       failCode = (e.osError?.errorCode == 28 || e.osError?.errorCode == 112) ? '452 Insufficient storage' : '451 Local write error';
     } catch (_) {
       ok = false;

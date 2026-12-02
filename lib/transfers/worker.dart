@@ -151,7 +151,7 @@ void transferWorker(Map args) async {
     }
   } on CancelledException {
     tx.send({'t': 'cancelled'});
-  } catch (e) {
+  } catch (e, st) {
     if (cancel.isCancelled) {
       tx.send({'t': 'cancelled'});
     } else {
@@ -168,7 +168,7 @@ void transferWorker(Map args) async {
       } else if (e is SocketException || e is IOException) {
         kind = 'net';
       }
-      tx.send({'t': 'error', 'kind': kind, 'code': code, 'msg': e.toString()});
+      tx.send({'t': 'error', 'kind': kind, 'code': code, 'msg': e.toString(), 'stack': st.toString()});
     }
   } finally {
     client?.close();

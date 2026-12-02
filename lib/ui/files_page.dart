@@ -385,6 +385,65 @@ class _FilePaneState extends State<FilePane> {
     }
   }
 
+  Future<void> _newFolder() async {
+    final c = TextEditingController(text: 'New folder');
+    c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
+    String? err;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          icon: const Icon(Icons.create_new_folder_rounded, color: Color(0xFFF5B301), size: 32),
+          title: Text(remote ? 'New folder on ${app.peerName.isEmpty ? 'the other device' : app.peerName}' : 'New folder'),
+          content: TextField(
+            controller: c,
+            autofocus: true,
+            decoration: InputDecoration(labelText: 'Folder name', errorText: err),
+            onChanged: (_) => set(() => err = null),
+            onSubmitted: (_) {
+              final v = validateName(c.text);
+              if (v != null) {
+                set(() => err = v);
+              } else {
+                Navigator.pop(ctx, c.text.trim());
+              }
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () {
+                  final v = validateName(c.text);
+                  if (v != null) {
+                    set(() => err = v);
+                  } else {
+                    Navigator.pop(ctx, c.text.trim());
+                  }
+                },
+                child: const Text('Create')),
+          ],
+        ),
+      ),
+    );
+    if (name == null) return;
+    try {
+      if (_all.any((e) => e.name == name)) {
+        _toast('"$name" already exists here.');
+        return;
+      }
+      if (remote) {
+        await app.remote((cl) => cl.mkdirs(_join(name)));
+      } else {
+        await Directory(_join(name)).create();
+      }
+      await _load(silent: true);
+      _toast('Created "$name"');
+    } catch (ex, st) {
+      appLog.error(remote ? 'files-remote' : 'files-local', ex, st, 'Create folder "$name" in $_path failed');
+      _toast('Couldn\'t create the folder: $ex');
+    }
+  }
+
   Future<void> _delete(List<FtpEntry> items) async {
     final what = items.length == 1 ? '"${items.first.name}"' : '${items.length} items';
     final ok = await showDialog<bool>(
@@ -603,6 +662,7 @@ class _FilePaneState extends State<FilePane> {
                       ),
                     ),
             ),
+            IconButton(onPressed: _newFolder, icon: const Icon(Icons.create_new_folder_outlined), tooltip: 'New folder'),
             IconButton(onPressed: () => setState(() { _searching = !_searching; if (!_searching) _filter = ''; }), icon: Icon(_searching ? Icons.search_off_rounded : Icons.search_rounded), tooltip: 'Search'),
             IconButton(
                 onPressed: () => setState(() {
@@ -617,6 +677,10 @@ class _FilePaneState extends State<FilePane> {
               onSelected: (v) {
                 if (v == 'refresh') {
                   _load();
+                  return;
+                }
+                if (v == 'newfolder') {
+                  _newFolder();
                   return;
                 }
                 if (v == 'pick') {
@@ -645,6 +709,7 @@ class _FilePaneState extends State<FilePane> {
                 for (final (k, l) in [('name', 'Name'), ('size', 'Size'), ('modified', 'Modified'), ('created', 'Created')])
                   PopupMenuItem(value: k, child: Row(children: [Expanded(child: Text(l)), if (_sortField == k) Icon(_asc ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded, size: 16)])),
                 const PopupMenuDivider(),
+                const PopupMenuItem(value: 'newfolder', child: Text('New folder…')),
                 const PopupMenuItem(value: 'all', child: Text('Select all')),
                 const PopupMenuItem(value: 'none', child: Text('Select none')),
                 const PopupMenuItem(value: 'refresh', child: Text('Refresh')),

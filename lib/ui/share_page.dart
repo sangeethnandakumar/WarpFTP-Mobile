@@ -1,7 +1,8 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show Colors, ScaffoldMessenger, SnackBar, SnackBarBehavior;
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -9,6 +10,7 @@ import '../app_state.dart';
 import '../protocol/connection_info.dart';
 import '../services/app_log.dart';
 import '../services/platform_services.dart';
+import 'ios.dart';
 import 'scan_page.dart';
 import 'widgets.dart';
 
@@ -23,7 +25,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
   AppState get app => widget.app;
   String? _clipCode;
   String _clipDismissed = '';
-  late final TextEditingController _name = TextEditingController(text: app.deviceName);
+  late final TextEditingController _name = TextEditingController(text: app.settings.deviceName);
   final FocusNode _nameFocus = FocusNode();
   bool _saved = false;
 
@@ -83,7 +85,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     } catch (e, st) {
       appLog.error('pairing', e, st, 'Connect failed');
       PlatformServices.instance.hapticError();
-      _toast(e.toString());
+      if (mounted) await iosAlert(context, 'Couldn\'t connect', e.toString());
     }
   }
 
@@ -92,7 +94,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     ..showSnackBar(SnackBar(content: Text(m), behavior: SnackBarBehavior.floating));
 
   Future<void> _scan() async {
-    final code = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => const ScanPage()));
+    final code = await Navigator.of(context).push<String>(CupertinoPageRoute(builder: (_) => const ScanPage(), fullscreenDialog: true));
     if (code != null) await _connect(code);
   }
 
@@ -100,15 +102,25 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     final d = await Clipboard.getData(Clipboard.kTextPlain);
     final t = d?.text?.trim() ?? '';
     if (ConnectionInfo.tryDecode(t) == null) {
-      _toast('The clipboard doesn\'t hold a WarpFTP code.');
+      if (mounted) await iosAlert(context, 'Nothing to paste', 'The clipboard doesn\'t hold a WarpFTP code.');
       return;
     }
     await _connect(t);
   }
 
+  Future<void> _changeFolder() async {
+    try {
+      final path = await FilePicker.getDirectoryPath();
+      if (path != null) await app.changeSharedFolder(path);
+    } catch (e, st) {
+      appLog.error('share', e, st, 'Changing shared folder failed');
+      if (mounted) await iosAlert(context, 'Couldn\'t change the folder', e is String ? e : '$e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final ios = Ios.of(context);
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
@@ -116,192 +128,167 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
         final paired = app.isPaired;
         final starting = app.serverState == ServerState.starting || app.pairing;
         final statusText = app.pairing ? app.pairingStatus : (paired ? 'Paired with ${app.peerName}' : app.serverMessage);
-        return SafeArea(
-          bottom: false,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-            children: [
-              Row(children: [
-                Icon(Icons.bolt_rounded, color: cs.primary, size: 28),
-                const SizedBox(width: 6),
-                Text('WarpFTP', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+        return IosPage(
+          title: 'WarpFTP',
+          children: [
+            if (_clipCode != null && !paired)
+              IosSection(children: [
+                IosRow(
+                  leading: IosIconBadge(CupertinoIcons.doc_on_clipboard, ios.blue),
+                  title: 'Code on your clipboard',
+                  subtitle: 'Tap to connect now',
+                  onTap: () => _connect(_clipCode!),
+                  trailing: CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(32, 32),
+                    onPressed: () => setState(() {
+                      _clipDismissed = _clipCode!;
+                      _clipCode = null;
+                    }),
+                    child: Icon(CupertinoIcons.xmark_circle_fill, color: ios.tertiary),
+                  ),
+                ),
               ]),
-              if (_clipCode != null && !paired)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: MaterialBanner(
-                    backgroundColor: cs.primaryContainer.withValues(alpha: 0.5),
-                    leading: const Icon(Icons.content_paste_go_rounded),
-                    content: const Text('Code on your clipboard'),
-                    actions: [
-                      TextButton(
-                          onPressed: () => setState(() {
-                                _clipDismissed = _clipCode!;
-                                _clipCode = null;
-                              }),
-                          child: const Text('Dismiss')),
-                      FilledButton(onPressed: () => _connect(_clipCode!), child: const Text('Connect now')),
-                    ],
+            if (app.lastEnd.isNotEmpty && !paired)
+              IosSection(children: [
+                IosRow(leading: IosIconBadge(CupertinoIcons.link, ios.orange), title: 'Disconnected', subtitle: app.lastEnd),
+              ]),
+            _qrCard(context, ios, running, paired, starting, statusText),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: paired
+                  ? IosButton(label: 'Unpair', icon: CupertinoIcons.link, tinted: true, destructive: true, onPressed: app.disconnect)
+                  : Column(children: [
+                      IosButton(label: 'Scan QR Code', icon: CupertinoIcons.qrcode_viewfinder, onPressed: starting ? null : _scan),
+                      const SizedBox(height: 8),
+                      IosButton(label: 'Paste & Connect', icon: CupertinoIcons.doc_on_clipboard, tinted: true, onPressed: starting ? null : _paste),
+                    ]),
+            ),
+            IosSection(header: 'Server', children: [
+              if (running)
+                IosRow(
+                  leading: IosIconBadge(CupertinoIcons.stop_fill, ios.red),
+                  title: 'Stop Server',
+                  onTap: app.stopServer,
+                )
+              else
+                IosRow(
+                  leading: IosIconBadge(CupertinoIcons.play_fill, ios.green),
+                  title: starting ? 'Starting…' : 'Start Server',
+                  onTap: starting ? null : app.startServer,
+                ),
+              if (running)
+                IosRow(
+                  leading: IosIconBadge(CupertinoIcons.doc_on_doc, ios.blue),
+                  title: 'Copy Connection Code',
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: app.encodeInfo()));
+                    _toast('Connection code copied');
+                  },
+                ),
+              if (running)
+                IosRow(
+                  leading: IosIconBadge(CupertinoIcons.wifi, ios.purple),
+                  title: 'Address',
+                  subtitle: app.ftpUrl,
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: app.ftpUrl));
+                    _toast('Address copied');
+                  },
+                ),
+            ]),
+            IosSection(
+              header: 'This device',
+              footer: Platform.isIOS ? 'Files shared from this iPhone live in the Files app under WarpFTP.' : null,
+              children: [
+                IosRow(
+                  leading: IosIconBadge(CupertinoIcons.folder_fill, ios.orange),
+                  title: 'Shared Folder',
+                  subtitle: app.sharedFolder,
+                  chevron: !Platform.isIOS,
+                  onTap: Platform.isIOS ? null : _changeFolder,
+                ),
+                IosRow(
+                  title: 'Name',
+                  trailing: SizedBox(
+                    width: 190,
+                    child: CupertinoTextField(
+                      controller: _name,
+                      focusNode: _nameFocus,
+                      maxLength: 32,
+                      textAlign: TextAlign.end,
+                      placeholder: app.defaultDeviceName,
+                      decoration: null,
+                      style: TextStyle(color: ios.secondary, fontSize: 17),
+                      onSubmitted: (_) => _saveName(),
+                      suffix: AnimatedOpacity(
+                        opacity: _saved ? 1 : 0,
+                        duration: const Duration(milliseconds: 250),
+                        child: Padding(padding: const EdgeInsets.only(left: 6), child: Icon(CupertinoIcons.checkmark_circle_fill, size: 18, color: ios.green)),
+                      ),
+                    ),
                   ),
                 ),
-              if (app.lastEnd.isNotEmpty && !paired)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Material(
-                    color: cs.errorContainer.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Padding(padding: const EdgeInsets.all(12), child: Row(children: [Icon(Icons.link_off_rounded, color: cs.error), const SizedBox(width: 10), Expanded(child: Text(app.lastEnd))])),
-                  ),
-                ),
-              const SizedBox(height: 16),
-              _qrCard(context, running, paired, starting, statusText),
-              const SizedBox(height: 16),
-              if (paired)
-                FilledButton.tonalIcon(onPressed: app.disconnect, icon: const Icon(Icons.link_off_rounded), label: const Text('Unpair'), style: _big)
-              else ...[
-                Row(children: [
-                  Expanded(child: FilledButton.icon(onPressed: starting ? null : _scan, icon: const Icon(Icons.qr_code_scanner_rounded), label: const Text('Scan QR'), style: _big)),
-                  const SizedBox(width: 10),
-                  Expanded(child: FilledButton.tonalIcon(onPressed: starting ? null : _paste, icon: const Icon(Icons.content_paste_rounded), label: const Text('Paste & connect'), style: _big)),
-                ]),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(
-                      child: running
-                          ? OutlinedButton.icon(onPressed: app.stopServer, icon: const Icon(Icons.stop_circle_outlined), label: const Text('Stop server'), style: _big)
-                          : OutlinedButton.icon(onPressed: starting ? null : app.startServer, icon: const Icon(Icons.play_circle_outline_rounded), label: const Text('Start server'), style: _big)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: OutlinedButton.icon(
-                          onPressed: running
-                              ? () {
-                                  Clipboard.setData(ClipboardData(text: app.encodeInfo()));
-                                  _toast('Connection string copied');
-                                }
-                              : null,
-                          icon: const Icon(Icons.copy_rounded),
-                          label: const Text('Copy code'),
-                          style: _big)),
-                ]),
               ],
-              const SizedBox(height: 20),
-              if (running) _infoTile(context, Icons.lan_rounded, 'Address', app.ftpUrl, copy: true),
-              _infoTile(context, Icons.folder_rounded, Platform.isIOS ? 'Shared folder (Files app > WarpFTP)' : 'Shared folder', app.sharedFolder, trailing: Platform.isIOS ? null : TextButton(onPressed: _changeFolder, child: const Text('Change…'))),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _name,
-                focusNode: _nameFocus,
-                maxLength: 32,
-                onSubmitted: (_) => _saveName(),
-                decoration: InputDecoration(
-                  labelText: 'This device\'s name',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                  suffixIcon: AnimatedOpacity(opacity: _saved ? 1 : 0, duration: const Duration(milliseconds: 250), child: const Icon(Icons.check_circle_rounded, color: Color(0xFF2ECC71))),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
   }
 
-  ButtonStyle get _big => FilledButton.styleFrom(minimumSize: const Size(0, 52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)));
-
-  Future<void> _changeFolder() async {
-    try {
-      final path = await FilePicker.getDirectoryPath();
-      if (path != null) {
-        await app.changeSharedFolder(path);
-      }
-    } catch (e, st) {
-      appLog.error('share', e, st, 'Changing shared folder failed');
-      _toast(e is String ? e : 'Couldn\'t change the folder: $e');
-    }
-  }
-
-  Widget _infoTile(BuildContext context, IconData icon, String title, String value, {bool copy = false, Widget? trailing}) {
-    final cs = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 8),
-      color: cs.surfaceContainerHigh.withValues(alpha: 0.5),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.4))),
-      child: ListTile(
-        leading: Icon(icon, color: cs.primary),
-        title: Text(title, style: const TextStyle(fontSize: 12)),
-        subtitle: Text(value, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
-        trailing: trailing ??
-            (copy
-                ? IconButton(
-                    icon: const Icon(Icons.copy_rounded, size: 20),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: value));
-                      _toast('Copied');
-                    })
-                : null),
-      ),
-    );
-  }
-
-  Widget _qrCard(BuildContext context, bool running, bool paired, bool starting, String status) {
-    final cs = Theme.of(context).colorScheme;
+  Widget _qrCard(BuildContext context, Ios ios, bool running, bool paired, bool starting, String status) {
     final dotActive = running || paired;
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        color: cs.surfaceContainerHigh.withValues(alpha: 0.6),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
-      ),
-      child: Column(children: [
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 500),
-          switchInCurve: Curves.easeOutBack,
-          transitionBuilder: (c, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: c)),
-          child: paired
-              ? Hero(
-                  key: const ValueKey('paired'),
-                  tag: 'qr',
-                  child: Container(
-                    width: 220,
-                    height: 220,
-                    decoration: const BoxDecoration(color: Color(0xFF2ECC71), shape: BoxShape.circle),
-                    child: const Icon(Icons.check_rounded, color: Colors.white, size: 120),
-                  ))
-              : running
-                  ? Hero(
-                      key: const ValueKey('qr'),
-                      tag: 'qr',
-                      child: Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
-                        child: QrImageView(
-                          data: app.encodeInfo(),
-                          size: 200,
-                          backgroundColor: Colors.white,
-                          errorCorrectionLevel: QrErrorCorrectLevel.M,
-                          eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Colors.black),
-                          dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: Colors.black),
+    return IosSection(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(children: [
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 500),
+              switchInCurve: Curves.easeOutBack,
+              transitionBuilder: (c, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: c)),
+              child: paired
+                  ? Container(
+                      key: const ValueKey('paired'),
+                      width: 200,
+                      height: 200,
+                      decoration: BoxDecoration(color: ios.green, shape: BoxShape.circle),
+                      child: const Icon(CupertinoIcons.checkmark_alt, color: Colors.white, size: 110),
+                    )
+                  : running
+                      ? Container(
+                          key: const ValueKey('qr'),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), border: Border.all(color: ios.separator, width: Ios.hairline)),
+                          child: QrImageView(
+                            data: app.encodeInfo(),
+                            size: 200,
+                            backgroundColor: Colors.white,
+                            errorCorrectionLevel: QrErrorCorrectLevel.M,
+                            eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Colors.black),
+                            dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: Colors.black),
+                          ),
+                        )
+                      : Container(
+                          key: const ValueKey('off'),
+                          width: 228,
+                          height: 228,
+                          decoration: BoxDecoration(color: ios.card2, borderRadius: BorderRadius.circular(18)),
+                          child: Icon(CupertinoIcons.qrcode, size: 100, color: ios.tertiary),
                         ),
-                      ))
-                  : Container(
-                      key: const ValueKey('off'),
-                      width: 228,
-                      height: 228,
-                      decoration: BoxDecoration(color: cs.onSurface.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(20)),
-                      child: Icon(Icons.qr_code_2_rounded, size: 110, color: cs.onSurface.withValues(alpha: 0.25)),
-                    ),
+            ),
+            const SizedBox(height: 14),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              starting
+                  ? const CupertinoActivityIndicator()
+                  : PulseDot(active: dotActive, color: app.serverState == ServerState.error ? ios.red : ios.green),
+              const SizedBox(width: 6),
+              Flexible(child: Text(status, textAlign: TextAlign.center, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: ios.label))),
+            ]),
+          ]),
         ),
-        const SizedBox(height: 14),
-        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          starting
-              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5))
-              : PulseDot(active: dotActive, color: app.serverState == ServerState.error ? cs.error : const Color(0xFF2ECC71)),
-          const SizedBox(width: 6),
-          Flexible(child: Text(status, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600))),
-        ]),
-      ]),
+      ],
     );
   }
 }

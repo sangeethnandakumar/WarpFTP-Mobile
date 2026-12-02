@@ -1,7 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show ScaffoldMessenger, SelectionArea, SnackBar, SnackBarBehavior;
 import 'package:flutter/services.dart';
 
 import '../services/app_log.dart';
+import 'ios.dart';
 
 /// Live log viewer: select any text, or copy everything / errors only.
 class LogsPage extends StatefulWidget {
@@ -12,7 +14,6 @@ class LogsPage extends StatefulWidget {
 
 class _LogsPageState extends State<LogsPage> {
   bool _errorsOnly = false;
-  bool _follow = true;
   final _scroll = ScrollController();
 
   @override
@@ -21,86 +22,69 @@ class _LogsPageState extends State<LogsPage> {
     super.dispose();
   }
 
-  Color _color(LogLevel l, ColorScheme cs) => switch (l) {
-        LogLevel.error => cs.error,
-        LogLevel.warn => const Color(0xFFFFA726),
-        LogLevel.info => cs.onSurfaceVariant,
+  Color _color(LogLevel l, Ios ios) => switch (l) {
+        LogLevel.error => ios.red,
+        LogLevel.warn => ios.orange,
+        LogLevel.info => ios.secondary,
       };
 
-  void _copy(String text, String what) {
-    Clipboard.setData(ClipboardData(text: text));
+  void _copy() {
+    Clipboard.setData(ClipboardData(text: appLog.export(errorsOnly: _errorsOnly)));
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('$what copied'), behavior: SnackBarBehavior.floating));
+      ..showSnackBar(const SnackBar(content: Text('Logs copied'), behavior: SnackBarBehavior.floating));
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return SafeArea(
-      bottom: false,
-      child: ListenableBuilder(
-        listenable: appLog,
-        builder: (context, _) {
-          final list = appLog.entries.where((e) => !_errorsOnly || e.level != LogLevel.info).toList();
-          if (_follow) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
-            });
-          }
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    final ios = Ios.of(context);
+    return ListenableBuilder(
+      listenable: appLog,
+      builder: (context, _) {
+        final list = appLog.entries.where((e) => !_errorsOnly || e.level != LogLevel.info).toList().reversed.toList(); // newest first
+        return IosPage(
+          title: 'Logs',
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            CupertinoButton(padding: EdgeInsets.zero, minimumSize: const Size(34, 34), onPressed: _copy, child: const Icon(CupertinoIcons.doc_on_doc)),
+            CupertinoButton(padding: EdgeInsets.zero, minimumSize: const Size(34, 34), onPressed: appLog.clear, child: Icon(CupertinoIcons.trash, color: ios.red)),
+          ]),
+          children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 8, 4),
-              child: Row(children: [
-                Expanded(child: Text('Logs', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700))),
-                IconButton(tooltip: 'Copy all', onPressed: () => _copy(appLog.export(errorsOnly: _errorsOnly), 'Logs'), icon: const Icon(Icons.copy_all_rounded)),
-                IconButton(tooltip: 'Clear', onPressed: appLog.clear, icon: const Icon(Icons.delete_sweep_outlined)),
-              ]),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: SizedBox(
+                width: double.infinity,
+                child: CupertinoSlidingSegmentedControl<bool>(
+                  groupValue: _errorsOnly,
+                  children: const {false: Text('All'), true: Text('Errors & Warnings')},
+                  onValueChanged: (v) => setState(() => _errorsOnly = v ?? false),
+                ),
+              ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Wrap(spacing: 8, children: [
-                FilterChip(label: const Text('Errors & warnings only'), selected: _errorsOnly, onSelected: (v) => setState(() => _errorsOnly = v)),
-                FilterChip(label: const Text('Follow live'), selected: _follow, onSelected: (v) => setState(() => _follow = v)),
-              ]),
-            ),
-            const SizedBox(height: 6),
-            Expanded(
-              child: list.isEmpty
-                  ? Center(child: Text('Nothing logged yet', style: TextStyle(color: cs.onSurfaceVariant)))
-                  : SelectionArea(
-                      child: ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                        itemCount: list.length,
-                        itemBuilder: (c, i) {
-                          final e = list[i];
-                          final col = _color(e.level, cs);
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: col.withValues(alpha: 0.07),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border(left: BorderSide(color: col, width: 3)),
-                            ),
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text('${e.timeText}  ${e.level.name.toUpperCase()}  ${e.tag}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: col, fontFamily: 'monospace')),
-                              const SizedBox(height: 3),
-                              Text(e.message, style: const TextStyle(fontSize: 12.5, fontFamily: 'monospace')),
-                              if (e.stack != null && e.stack!.trim().isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(e.stack!, style: TextStyle(fontSize: 11, fontFamily: 'monospace', color: cs.onSurfaceVariant)),
-                              ],
-                            ]),
-                          );
-                        },
-                      ),
+            if (list.isEmpty)
+              Padding(padding: const EdgeInsets.only(top: 80), child: Center(child: Text('Nothing logged yet', style: TextStyle(color: ios.secondary, fontSize: 17))))
+            else
+              SelectionArea(
+                child: Column(children: [
+                  for (final e in list)
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: ios.card, borderRadius: BorderRadius.circular(12), border: Border(left: BorderSide(color: _color(e.level, ios), width: 3))),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('${e.timeText}  ${e.level.name.toUpperCase()}  ${e.tag}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _color(e.level, ios), fontFamily: 'Menlo', fontFamilyFallback: const ['Consolas', 'monospace'])),
+                        const SizedBox(height: 4),
+                        Text(e.message, style: TextStyle(fontSize: 12.5, color: ios.label, fontFamily: 'Menlo', fontFamilyFallback: const ['Consolas', 'monospace'])),
+                        if (e.stack != null && e.stack!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(e.stack!, style: TextStyle(fontSize: 11, color: ios.secondary, fontFamily: 'Menlo', fontFamilyFallback: const ['Consolas', 'monospace'])),
+                        ],
+                      ]),
                     ),
-            ),
-          ]);
-        },
-      ),
+                ]),
+              ),
+          ],
+        );
+      },
     );
   }
 }

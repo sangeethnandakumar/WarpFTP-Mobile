@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show ScaffoldMessenger, SnackBar, SnackBarBehavior;
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 
@@ -13,6 +14,7 @@ import '../ftp/entry.dart';
 import '../services/app_log.dart';
 import '../services/platform_services.dart';
 import '../transfers/zip.dart';
+import 'ios.dart';
 import 'widgets.dart';
 
 /// Top-level so it can run in a background isolate (keeps 10 000-entry folders smooth).
@@ -56,43 +58,50 @@ class _FilesPageState extends State<FilesPage> {
   @override
   Widget build(BuildContext context) {
     final app = widget.app;
+    final ios = Ios.of(context);
     return LayoutBuilder(builder: (context, box) {
       final local = FilePane(key: const ValueKey('local'), app: app, remote: false, localDir: localDir, remoteDir: remoteDir);
       final peer = FilePane(key: const ValueKey('remote'), app: app, remote: true, localDir: localDir, remoteDir: remoteDir);
       if (box.maxWidth >= 760) {
-        return SafeArea(bottom: false, child: Row(children: [Expanded(child: local), const VerticalDivider(width: 1), Expanded(child: peer)]));
+        return CupertinoPageScaffold(
+          backgroundColor: ios.bg,
+          child: SafeArea(bottom: false, child: Row(children: [Expanded(child: local), Container(width: Ios.hairline, color: ios.separator), Expanded(child: peer)])),
+        );
       }
-      final cs = Theme.of(context).colorScheme;
-      return SafeArea(
-        bottom: false,
-        child: Column(children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-            child: SegmentedButton<int>(
-              showSelectedIcon: false,
-              segments: [
-                const ButtonSegment(value: 0, label: Text('This device'), icon: Icon(Icons.smartphone_rounded)),
-                ButtonSegment(
-                    value: 1,
-                    label: Text(app.peerName.isEmpty ? 'Peer' : app.peerName, overflow: TextOverflow.ellipsis),
-                    icon: PulseDot(active: app.isPaired, size: 7)),
-              ],
-              selected: {_tab},
-              style: SegmentedButton.styleFrom(selectedBackgroundColor: cs.primaryContainer),
-              onSelectionChanged: (v) {
-                setState(() => _tab = v.first);
-                _pc.animateToPage(v.first, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
+      return CupertinoPageScaffold(
+        backgroundColor: ios.bg,
+        navigationBar: CupertinoNavigationBar(
+          automaticallyImplyLeading: false,
+          backgroundColor: ios.bar,
+          border: Border(bottom: BorderSide(color: ios.separator, width: Ios.hairline)),
+          middle: SizedBox(
+            width: 280,
+            child: CupertinoSlidingSegmentedControl<int>(
+              groupValue: _tab,
+              children: {
+                0: const Text('This device'),
+                1: Row(mainAxisSize: MainAxisSize.min, children: [
+                  PulseDot(active: app.isPaired, size: 6),
+                  const SizedBox(width: 2),
+                  Flexible(child: Text(app.peerName.isEmpty ? 'Peer' : app.peerName, overflow: TextOverflow.ellipsis)),
+                ]),
+              },
+              onValueChanged: (v) {
+                if (v == null) return;
+                setState(() => _tab = v);
+                _pc.animateToPage(v, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
               },
             ),
           ),
-          Expanded(
-            child: PageView(
-              controller: _pc,
-              onPageChanged: (i) => setState(() => _tab = i),
-              children: [_KeepAlive(child: local), _KeepAlive(child: peer)],
-            ),
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: PageView(
+            controller: _pc,
+            onPageChanged: (i) => setState(() => _tab = i),
+            children: [_KeepAlive(child: local), _KeepAlive(child: peer)],
           ),
-        ]),
+        ),
       );
     });
   }
@@ -117,8 +126,8 @@ class _KeepAliveState extends State<_KeepAlive> with AutomaticKeepAliveClientMix
 
 // ----------------------------------------------------------------------------------------
 
-(IconData, Color) iconFor(String name, bool isDir, {bool pinned = false}) {
-  if (isDir) return (pinned ? Icons.folder_special_rounded : Icons.folder_rounded, pinned ? const Color(0xFF9B59B6) : const Color(0xFFF5B301));
+(IconData, Color) iconFor(String name, bool isDir, Ios ios, {bool pinned = false}) {
+  if (isDir) return (pinned ? CupertinoIcons.folder_badge_plus : CupertinoIcons.folder_fill, pinned ? ios.purple : const Color(0xFF4DA3FF));
   final e = p.extension(name).replaceFirst('.', '').toLowerCase();
   const video = {'mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', 'm4v', 'flv'};
   const audio = {'mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma'};
@@ -127,15 +136,15 @@ class _KeepAliveState extends State<_KeepAlive> with AutomaticKeepAliveClientMix
   const code = {'dart', 'js', 'ts', 'py', 'java', 'kt', 'cs', 'cpp', 'c', 'h', 'go', 'rs', 'html', 'css', 'json', 'xml', 'yaml', 'yml', 'sh', 'swift', 'php'};
   const office = {'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'txt', 'md', 'rtf', 'csv'};
   const bin = {'exe', 'msi', 'dll', 'apk', 'ipa', 'bin', 'iso', 'dmg', 'deb'};
-  if (video.contains(e)) return (Icons.movie_rounded, const Color(0xFFE53935));
-  if (audio.contains(e)) return (Icons.music_note_rounded, const Color(0xFF8E44AD));
-  if (image.contains(e)) return (Icons.image_rounded, const Color(0xFF3B82F6));
-  if (archive.contains(e)) return (Icons.folder_zip_rounded, const Color(0xFFFFA000));
-  if (e == 'pdf') return (Icons.picture_as_pdf_rounded, const Color(0xFFD32F2F));
-  if (code.contains(e)) return (Icons.code_rounded, const Color(0xFF2E9E5B));
-  if (office.contains(e)) return (Icons.description_rounded, const Color(0xFF2B6CB0));
-  if (bin.contains(e)) return (Icons.settings_applications_rounded, const Color(0xFF8D6E63));
-  return (Icons.insert_drive_file_rounded, const Color(0xFF90A4AE));
+  if (video.contains(e)) return (CupertinoIcons.film_fill, ios.red);
+  if (audio.contains(e)) return (CupertinoIcons.music_note_2, ios.purple);
+  if (image.contains(e)) return (CupertinoIcons.photo_fill, ios.blue);
+  if (archive.contains(e)) return (CupertinoIcons.archivebox_fill, ios.orange);
+  if (e == 'pdf') return (CupertinoIcons.doc_richtext, ios.red);
+  if (code.contains(e)) return (CupertinoIcons.chevron_left_slash_chevron_right, ios.green);
+  if (office.contains(e)) return (CupertinoIcons.doc_text_fill, ios.blue);
+  if (bin.contains(e)) return (CupertinoIcons.gear_alt_fill, const Color(0xFFA2845E));
+  return (CupertinoIcons.doc_fill, ios.gray);
 }
 
 String _date(DateTime? d) {
@@ -222,12 +231,22 @@ class _FilePaneState extends State<FilePane> {
 
   Future<void> _load({bool silent = false}) async {
     final gen = ++_gen;
-    if (!silent) setState(() { _loading = true; _error = null; });
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       List<FtpEntry> list;
       if (remote) {
         if (!app.isPaired) {
-          if (mounted) setState(() { _all = []; _loading = false; });
+          if (mounted) {
+            setState(() {
+              _all = [];
+              _loading = false;
+            });
+          }
           return;
         }
         try {
@@ -291,7 +310,6 @@ class _FilePaneState extends State<FilePane> {
     var l = _all;
     if (_filter.isNotEmpty) l = l.where((e) => e.name.toLowerCase().contains(_filter.toLowerCase())).toList();
     int cmp(FtpEntry a, FtpEntry b) {
-      if (a.isDir != b.isDir) return a.isDir ? -1 : 1;
       int c;
       switch (_sortField) {
         case 'size':
@@ -306,11 +324,11 @@ class _FilePaneState extends State<FilePane> {
       return _asc ? c : -c;
     }
 
-    final out = List.of(l)..sort((a, b) {
-      if (a.isDir != b.isDir) return a.isDir ? -1 : 1;
-      return cmp(a, b);
-    });
-    return out;
+    return List.of(l)
+      ..sort((a, b) {
+        if (a.isDir != b.isDir) return a.isDir ? -1 : 1; // folders always first
+        return cmp(a, b);
+      });
   }
 
   // ---- actions ----------------------------------------------------------------------------
@@ -319,13 +337,12 @@ class _FilePaneState extends State<FilePane> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(m), behavior: SnackBarBehavior.floating));
 
-  List<FtpEntry> _selected([FtpEntry? one]) => one != null && !_sel.contains(one.name) ? [one] : _all.where((e) => _sel.contains(e.name)).toList();
+  List<FtpEntry> _selected() => _all.where((e) => _sel.contains(e.name)).toList();
 
   void _send(List<FtpEntry> items) {
     if (!app.isPaired) return _toast('Pair with a device first.');
     final dest = widget.remoteDir.value;
-    final bundle = [for (final e in items) BundleItem(_join(e.name), e.isDir, e.name)];
-    app.runner.uploadMany(bundle, dest);
+    app.runner.uploadMany([for (final e in items) BundleItem(_join(e.name), e.isDir, e.name)], dest);
     PlatformServices.instance.hapticLight();
     _toast('Sending ${items.length == 1 ? items.first.name : '${items.length} items'}');
     setState(() {
@@ -346,30 +363,7 @@ class _FilePaneState extends State<FilePane> {
   }
 
   Future<void> _rename(FtpEntry e) async {
-    final c = TextEditingController(text: e.name);
-    String? err;
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, set) => AlertDialog(
-          title: const Text('Rename'),
-          content: TextField(controller: c, autofocus: true, decoration: InputDecoration(errorText: err), onChanged: (_) => set(() => err = null)),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-                onPressed: () {
-                  final v = validateName(c.text);
-                  if (v != null) {
-                    set(() => err = v);
-                  } else {
-                    Navigator.pop(ctx, c.text.trim());
-                  }
-                },
-                child: const Text('Rename')),
-          ],
-        ),
-      ),
-    );
+    final name = await iosPrompt(context, 'Rename', e.name, confirm: 'Rename', validate: validateName);
     if (name == null || name == e.name) return;
     try {
       if (remote) {
@@ -381,54 +375,17 @@ class _FilePaneState extends State<FilePane> {
       await _load(silent: true);
     } catch (ex, st) {
       appLog.error('files', ex, st, 'Rename failed');
-      _toast('Rename failed: $ex');
+      if (mounted) await iosAlert(context, 'Rename failed', '$ex');
     }
   }
 
   Future<void> _newFolder() async {
-    final c = TextEditingController(text: 'New folder');
-    c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
-    String? err;
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, set) => AlertDialog(
-          icon: const Icon(Icons.create_new_folder_rounded, color: Color(0xFFF5B301), size: 32),
-          title: Text(remote ? 'New folder on ${app.peerName.isEmpty ? 'the other device' : app.peerName}' : 'New folder'),
-          content: TextField(
-            controller: c,
-            autofocus: true,
-            decoration: InputDecoration(labelText: 'Folder name', errorText: err),
-            onChanged: (_) => set(() => err = null),
-            onSubmitted: (_) {
-              final v = validateName(c.text);
-              if (v != null) {
-                set(() => err = v);
-              } else {
-                Navigator.pop(ctx, c.text.trim());
-              }
-            },
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-                onPressed: () {
-                  final v = validateName(c.text);
-                  if (v != null) {
-                    set(() => err = v);
-                  } else {
-                    Navigator.pop(ctx, c.text.trim());
-                  }
-                },
-                child: const Text('Create')),
-          ],
-        ),
-      ),
-    );
+    final name = await iosPrompt(context, 'New Folder', 'New folder',
+        confirm: 'Create', validate: validateName, message: remote ? 'On ${app.peerName.isEmpty ? 'the other device' : app.peerName}' : null);
     if (name == null) return;
     try {
       if (_all.any((e) => e.name == name)) {
-        _toast('"$name" already exists here.');
+        if (mounted) await iosAlert(context, 'Already exists', '"$name" already exists here.');
         return;
       }
       if (remote) {
@@ -437,30 +394,24 @@ class _FilePaneState extends State<FilePane> {
         await Directory(_join(name)).create();
       }
       await _load(silent: true);
-      _toast('Created "$name"');
     } catch (ex, st) {
       appLog.error(remote ? 'files-remote' : 'files-local', ex, st, 'Create folder "$name" in $_path failed');
-      _toast('Couldn\'t create the folder: $ex');
+      if (mounted) await iosAlert(context, 'Couldn\'t create the folder', '$ex');
     }
   }
 
   Future<void> _delete(List<FtpEntry> items) async {
     final what = items.length == 1 ? '"${items.first.name}"' : '${items.length} items';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(Icons.warning_amber_rounded, color: Theme.of(ctx).colorScheme.error, size: 36),
-        title: Text('Delete $what?'),
-        content: Text(remote
-            ? 'This permanently deletes $what from ${app.peerName.isEmpty ? 'the other device' : app.peerName}. This can\'t be undone.'
-            : 'This permanently deletes $what from this device. This can\'t be undone.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error), onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
-        ],
-      ),
+    final ok = await iosConfirm(
+      context,
+      'Delete $what?',
+      remote
+          ? 'This permanently deletes $what from ${app.peerName.isEmpty ? 'the other device' : app.peerName}. This can\'t be undone.'
+          : 'This permanently deletes $what from this device. This can\'t be undone.',
+      confirm: 'Delete',
+      destructive: true,
     );
-    if (ok != true) return;
+    if (!ok) return;
     try {
       for (final e in items) {
         if (remote) {
@@ -473,7 +424,7 @@ class _FilePaneState extends State<FilePane> {
       await _load(silent: true);
     } catch (ex, st) {
       appLog.error('files', ex, st, 'Delete failed');
-      _toast('Delete failed: $ex');
+      if (mounted) await iosAlert(context, 'Delete failed', '$ex');
     }
   }
 
@@ -485,33 +436,16 @@ class _FilePaneState extends State<FilePane> {
       } catch (_) {}
     }
     if (!mounted) return;
-    final (icon, color) = iconFor(e.name, e.isDir);
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(icon, color: color, size: 36),
-        title: Text(e.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            _prop('Location', _path),
-            _prop('Type', e.isDir ? 'Folder' : (p.extension(e.name).isEmpty ? 'File' : '${p.extension(e.name).substring(1).toUpperCase()} file')),
-            if (!e.isDir) _prop('Size', '${formatSize(e.size)} (${e.size} bytes)'),
-            if (count != null) _prop('Contains', '$count items'),
-            if (e.created != null) _prop('Created', _date(e.created)),
-            if (e.modified != null) _prop('Modified', _date(e.modified)),
-          ]),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
-      ),
-    );
+    final lines = [
+      'Location: $_path',
+      'Type: ${e.isDir ? 'Folder' : (p.extension(e.name).isEmpty ? 'File' : '${p.extension(e.name).substring(1).toUpperCase()} file')}',
+      if (!e.isDir) 'Size: ${formatSize(e.size)} (${e.size} bytes)',
+      if (count != null) 'Contains: $count items',
+      if (e.created != null) 'Created: ${_date(e.created)}',
+      if (e.modified != null) 'Modified: ${_date(e.modified)}',
+    ];
+    await iosAlert(context, e.name, lines.join('\n'));
   }
-
-  Widget _prop(String k, String v) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        SizedBox(width: 82, child: Text(k, style: const TextStyle(fontWeight: FontWeight.w600))),
-        Expanded(child: SelectableText(v)),
-      ]));
 
   void _togglePin(FtpEntry e) {
     final full = _join(e.name);
@@ -525,26 +459,21 @@ class _FilePaneState extends State<FilePane> {
     PlatformServices.instance.hapticLight();
     final pinned = !remote && app.settings.pinned.contains(_join(e.name));
     final multi = _sel.length > 1 && _sel.contains(e.name);
-    final act = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        Widget t(IconData i, String label, String v, {Color? c}) => ListTile(leading: Icon(i, color: c), title: Text(label, style: TextStyle(color: c)), onTap: () => Navigator.pop(ctx, v));
-        return SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            ListTile(title: Text(multi ? '${_sel.length} selected' : e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
-            if (!remote) t(Icons.send_rounded, 'Send to ${app.peerName.isEmpty ? 'peer' : app.peerName}', 'send'),
-            if (remote) t(Icons.download_rounded, 'Download', 'download'),
-            if (e.isDir && !multi) t(Icons.folder_open_rounded, 'Open', 'open'),
-            if (!e.isDir && !remote && !multi) t(Icons.open_in_new_rounded, 'Open with…', 'openfile'),
-            if (!multi) t(Icons.drive_file_rename_outline_rounded, 'Rename', 'rename'),
-            if (!remote && e.isDir && !multi) t(pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded, pinned ? 'Unpin' : 'Pin folder', 'pin', c: const Color(0xFF9B59B6)),
-            t(Icons.delete_outline_rounded, remote ? 'Delete permanently' : 'Delete', 'delete', c: Theme.of(ctx).colorScheme.error),
-            if (!multi) t(Icons.info_outline_rounded, 'Properties', 'props'),
-            t(Icons.refresh_rounded, 'Refresh', 'refresh'),
-          ]),
-        );
-      },
+    SheetAction a(String label, IconData? icon, String v, {bool destructive = false}) => (label: label, icon: icon, value: v, destructive: destructive);
+    final act = await iosSheet(
+      context,
+      title: multi ? '${_sel.length} selected' : e.name,
+      actions: [
+        if (!remote) a('Send to ${app.peerName.isEmpty ? 'peer' : app.peerName}', CupertinoIcons.paperplane, 'send'),
+        if (remote) a('Download', CupertinoIcons.cloud_download, 'download'),
+        if (e.isDir && !multi) a('Open', CupertinoIcons.folder_open, 'open'),
+        if (!e.isDir && !remote && !multi) a('Open With…', CupertinoIcons.arrow_up_right_square, 'openfile'),
+        if (!multi) a('Rename', CupertinoIcons.pencil, 'rename'),
+        if (!remote && e.isDir && !multi) a(pinned ? 'Unpin Folder' : 'Pin Folder', CupertinoIcons.pin, 'pin'),
+        if (!multi) a('Get Info', CupertinoIcons.info, 'props'),
+        a('Refresh', CupertinoIcons.refresh, 'refresh'),
+        a(remote ? 'Delete Permanently' : 'Delete', CupertinoIcons.trash, 'delete', destructive: true),
+      ],
     );
     if (act == null || !mounted) return;
     final items = multi ? _selected() : [e];
@@ -557,7 +486,7 @@ class _FilePaneState extends State<FilePane> {
         _go(_join(e.name));
       case 'openfile':
         final r = await OpenFilex.open(_join(e.name));
-        if (r.type != ResultType.done) _toast('No app can open this file.');
+        if (r.type != ResultType.done && mounted) await iosAlert(context, 'Can\'t open', 'No app can open this file.');
       case 'rename':
         await _rename(e);
       case 'pin':
@@ -580,7 +509,45 @@ class _FilePaneState extends State<FilePane> {
       _toast('Sending ${items.length} file${items.length == 1 ? '' : 's'}');
     } catch (e, st) {
       appLog.error('files', e, st, 'File picker failed');
-      _toast('Couldn\'t pick files: $e');
+      if (mounted) await iosAlert(context, 'Couldn\'t pick files', '$e');
+    }
+  }
+
+  Future<void> _moreMenu() async {
+    SheetAction a(String label, IconData? icon, String v) => (label: label, icon: icon, value: v, destructive: false);
+    String sortLabel(String k, String l) => _sortField == k ? '$l  ${_asc ? '↑' : '↓'}' : l;
+    final v = await iosSheet(context, title: 'Sort & Actions', actions: [
+      a(sortLabel('name', 'Sort by Name'), CupertinoIcons.textformat, 'name'),
+      a(sortLabel('size', 'Sort by Size'), CupertinoIcons.chart_bar, 'size'),
+      a(sortLabel('modified', 'Sort by Modified'), CupertinoIcons.clock, 'modified'),
+      a(sortLabel('created', 'Sort by Created'), CupertinoIcons.calendar, 'created'),
+      a('Select All', CupertinoIcons.checkmark_circle, 'all'),
+      a('Select None', CupertinoIcons.circle, 'none'),
+      a('Refresh', CupertinoIcons.refresh, 'refresh'),
+      if (!remote) a('Pick Files to Send…', CupertinoIcons.paperplane, 'pick'),
+    ]);
+    if (v == null) return;
+    switch (v) {
+      case 'refresh':
+        _load();
+      case 'pick':
+        _pickAndSend();
+      case 'all':
+        setState(() => _sel
+          ..clear()
+          ..addAll(_view.map((e) => e.name)));
+      case 'none':
+        setState(_sel.clear);
+      default:
+        setState(() {
+          if (_sortField == v) {
+            _asc = !_asc;
+          } else {
+            _sortField = v;
+            _asc = true;
+          }
+        });
+        app.settings.setSort(side, _sortField, _asc);
     }
   }
 
@@ -588,146 +555,127 @@ class _FilePaneState extends State<FilePane> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final ios = Ios.of(context);
     if (remote && !app.isPaired) {
       return Center(
           child: Padding(
               padding: const EdgeInsets.all(32),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.link_off_rounded, size: 56, color: cs.outline),
+                Icon(CupertinoIcons.link, size: 56, color: ios.tertiary),
                 const SizedBox(height: 12),
-                const Text('Not paired', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
+                Text('Not Paired', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 22, color: ios.label)),
                 const SizedBox(height: 4),
-                Text('Pair with another device on the Share tab to browse its files.', textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+                Text('Pair with another device on the Share tab to browse its files.', textAlign: TextAlign.center, style: TextStyle(color: ios.secondary, fontSize: 15)),
               ])));
     }
     final list = _view;
     return Column(children: [
-      _header(cs),
-      if (!remote) _quickAccess(cs),
+      _header(ios),
+      if (!remote) _quickAccess(ios),
       Expanded(
         child: _loading
-            ? _skeleton(cs)
+            ? _skeleton(ios)
             : _error != null
-                ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.error_outline_rounded, color: cs.error, size: 48), const SizedBox(height: 8), Text(_error!, textAlign: TextAlign.center), const SizedBox(height: 8), FilledButton.tonal(onPressed: _load, child: const Text('Try again'))])))
-                : RefreshIndicator(
-                    onRefresh: () => _load(silent: true),
-                    child: list.isEmpty
-                        ? ListView(children: [SizedBox(height: 220, child: Center(child: Text(_filter.isEmpty ? 'This folder is empty' : 'Nothing matches "$_filter"', style: TextStyle(color: cs.onSurfaceVariant))))])
-                        : ListView.builder(
-                            itemCount: list.length,
-                            itemExtent: 62,
-                            itemBuilder: (c, i) => _row(list[i], cs),
-                          ),
+                ? Center(
+                    child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(CupertinoIcons.exclamationmark_circle, color: ios.red, size: 48),
+                          const SizedBox(height: 8),
+                          Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: ios.label)),
+                          const SizedBox(height: 8),
+                          CupertinoButton(onPressed: _load, child: const Text('Try Again')),
+                        ])))
+                : CustomScrollView(
+                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                    slivers: [
+                      CupertinoSliverRefreshControl(onRefresh: () => _load(silent: true)),
+                      if (list.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Center(child: Text(_filter.isEmpty ? 'This folder is empty' : 'No results for "$_filter"', style: TextStyle(color: ios.secondary, fontSize: 17))),
+                        )
+                      else
+                        SliverFixedExtentList(
+                          itemExtent: 60,
+                          delegate: SliverChildBuilderDelegate((c, i) => _row(list[i], ios, last: i == list.length - 1), childCount: list.length),
+                        ),
+                    ],
                   ),
       ),
-      if (_sel.isNotEmpty) _actionBar(cs),
+      if (_sel.isNotEmpty) _actionBar(ios),
     ]);
   }
 
-  Widget _header(ColorScheme cs) {
-    final crumbs = remote ? _path : _path;
-    return Material(
-      color: cs.surfaceContainer.withValues(alpha: 0.5),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 4, 4, 2),
-        child: Column(children: [
-          Row(children: [
-            IconButton(onPressed: _atRoot ? null : _up, icon: const Icon(Icons.arrow_upward_rounded), tooltip: 'Up'),
-            Expanded(
-              child: _editingPath
-                  ? TextField(
-                      controller: _pathCtl,
-                      autofocus: true,
-                      style: const TextStyle(fontSize: 14),
-                      decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
-                      onSubmitted: (v) async {
-                        setState(() => _editingPath = false);
-                        final t = remote ? _normRemote(v) : p.normalize(v.trim());
-                        if (!remote && !Directory(t).existsSync()) return _toast('That folder doesn\'t exist.');
-                        _go(t);
-                      })
-                  : InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => setState(() {
-                        _editingPath = true;
-                        _pathCtl.text = _path;
-                      }),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                        child: Row(children: [
-                          if (remote) ...[PulseDot(active: app.isPaired, size: 6), const SizedBox(width: 2)],
-                          Expanded(child: Text(crumbs, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
-                        ]),
-                      ),
-                    ),
-            ),
-            IconButton(onPressed: _newFolder, icon: const Icon(Icons.create_new_folder_outlined), tooltip: 'New folder'),
-            IconButton(onPressed: () => setState(() { _searching = !_searching; if (!_searching) _filter = ''; }), icon: Icon(_searching ? Icons.search_off_rounded : Icons.search_rounded), tooltip: 'Search'),
-            IconButton(
-                onPressed: () => setState(() {
-                      _selectMode = !_selectMode;
-                      if (!_selectMode) _sel.clear();
+  Widget _iconBtn(IconData icon, VoidCallback? onTap, Ios ios, {Color? color}) => CupertinoButton(
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(36, 36),
+        onPressed: onTap,
+        child: Icon(icon, size: 24, color: onTap == null ? ios.tertiary : (color ?? ios.blue)),
+      );
+
+  Widget _header(Ios ios) {
+    final title = _path == '/' ? (remote ? (app.peerName.isEmpty ? 'Root' : app.peerName) : 'Root') : (remote ? p.posix.basename(_path) : p.basename(_path));
+    return Container(
+      color: ios.bar,
+      child: Column(children: [
+        Row(children: [
+          const SizedBox(width: 4),
+          _iconBtn(CupertinoIcons.chevron_back, _atRoot ? null : _up, ios),
+          Expanded(
+            child: _editingPath
+                ? CupertinoTextField(
+                    controller: _pathCtl,
+                    autofocus: true,
+                    style: TextStyle(fontSize: 14, color: ios.label),
+                    onSubmitted: (v) {
+                      setState(() => _editingPath = false);
+                      final t = remote ? _normRemote(v) : p.normalize(v.trim());
+                      if (!remote && !Directory(t).existsSync()) {
+                        iosAlert(context, 'Folder not found', 'That folder doesn\'t exist.');
+                        return;
+                      }
+                      _go(t);
+                    },
+                  )
+                : GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() {
+                      _editingPath = true;
+                      _pathCtl.text = _path;
                     }),
-                icon: Icon(_selectMode ? Icons.check_box_rounded : Icons.checklist_rounded),
-                tooltip: 'Select'),
-            PopupMenuButton<String>(
-              tooltip: 'Sort & more',
-              icon: const Icon(Icons.more_vert_rounded),
-              onSelected: (v) {
-                if (v == 'refresh') {
-                  _load();
-                  return;
-                }
-                if (v == 'newfolder') {
-                  _newFolder();
-                  return;
-                }
-                if (v == 'pick') {
-                  _pickAndSend();
-                  return;
-                }
-                if (v == 'all') {
-                  setState(() => _sel..clear()..addAll(_view.map((e) => e.name)));
-                  return;
-                }
-                if (v == 'none') {
-                  setState(_sel.clear);
-                  return;
-                }
-                setState(() {
-                  if (_sortField == v) {
-                    _asc = !_asc;
-                  } else {
-                    _sortField = v;
-                    _asc = true;
-                  }
-                });
-                app.settings.setSort(side, _sortField, _asc);
-              },
-              itemBuilder: (_) => [
-                for (final (k, l) in [('name', 'Name'), ('size', 'Size'), ('modified', 'Modified'), ('created', 'Created')])
-                  PopupMenuItem(value: k, child: Row(children: [Expanded(child: Text(l)), if (_sortField == k) Icon(_asc ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded, size: 16)])),
-                const PopupMenuDivider(),
-                const PopupMenuItem(value: 'newfolder', child: Text('New folder…')),
-                const PopupMenuItem(value: 'all', child: Text('Select all')),
-                const PopupMenuItem(value: 'none', child: Text('Select none')),
-                const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-                if (!remote) const PopupMenuItem(value: 'pick', child: Text('Pick files to send…')),
-              ],
-            ),
-          ]),
-          if (_searching)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-              child: TextField(autofocus: true, onChanged: (v) => setState(() => _filter = v), decoration: const InputDecoration(isDense: true, prefixIcon: Icon(Icons.search_rounded), hintText: 'Filter this folder', border: OutlineInputBorder())),
-            ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: ios.label)),
+                        Text(_path, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: ios.secondary)),
+                      ]),
+                    ),
+                  ),
+          ),
+          _iconBtn(CupertinoIcons.folder_badge_plus, _newFolder, ios),
+          _iconBtn(_searching ? CupertinoIcons.search_circle_fill : CupertinoIcons.search, () => setState(() {
+                _searching = !_searching;
+                if (!_searching) _filter = '';
+              }), ios),
+          _iconBtn(_selectMode ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.checkmark_circle, () => setState(() {
+                _selectMode = !_selectMode;
+                if (!_selectMode) _sel.clear();
+              }), ios),
+          _iconBtn(CupertinoIcons.ellipsis_circle, _moreMenu, ios),
+          const SizedBox(width: 4),
         ]),
-      ),
+        if (_searching)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: CupertinoSearchTextField(autofocus: true, placeholder: 'Filter this folder', onChanged: (v) => setState(() => _filter = v)),
+          ),
+        Container(height: Ios.hairline, color: ios.separator),
+      ]),
     );
   }
 
-  Widget _quickAccess(ColorScheme cs) {
+  Widget _quickAccess(Ios ios) {
     final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
     final candidates = <(String, String)>[
       ('Shared', app.sharedFolder),
@@ -746,34 +694,42 @@ class _FilePaneState extends State<FilePane> {
         ('Videos', p.join(home, Platform.isWindows ? 'Videos' : 'Movies')),
       ],
     ];
+    Widget chip(String label, VoidCallback onTap, {Color? color, IconData? icon}) => Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: GestureDetector(
+            onTap: onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(color: (color ?? ios.blue).withValues(alpha: 0.14), borderRadius: BorderRadius.circular(16)),
+              alignment: Alignment.center,
+              child: Row(children: [
+                if (icon != null) ...[Icon(icon, size: 14, color: color ?? ios.blue), const SizedBox(width: 4)],
+                Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: color ?? ios.blue)),
+              ]),
+            ),
+          ),
+        );
     final chips = <Widget>[];
     for (final (label, path) in candidates) {
-      if (!Directory(path).existsSync()) continue;
-      chips.add(Padding(padding: const EdgeInsets.only(right: 6), child: ActionChip(visualDensity: VisualDensity.compact, label: Text(label), onPressed: () => _go(path))));
+      if (Directory(path).existsSync()) chips.add(chip(label, () => _go(path)));
     }
     for (final pin in app.settings.pinned) {
-      if (!Directory(pin).existsSync()) continue;
-      chips.add(Padding(
-          padding: const EdgeInsets.only(right: 6),
-          child: ActionChip(
-              visualDensity: VisualDensity.compact,
-              avatar: const Icon(Icons.push_pin_rounded, size: 14, color: Color(0xFF9B59B6)),
-              side: const BorderSide(color: Color(0xFF9B59B6)),
-              label: Text(p.basename(pin)),
-              onPressed: () => _go(pin))));
+      if (Directory(pin).existsSync()) chips.add(chip(p.basename(pin), () => _go(pin), color: ios.purple, icon: CupertinoIcons.pin_fill));
     }
     if (chips.isEmpty) return const SizedBox();
-    return SizedBox(height: 44, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), children: chips));
+    return Container(color: ios.bar, height: 44, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 4, 12, 8), children: chips));
   }
 
-  Widget _row(FtpEntry e, ColorScheme cs) {
+  Widget _row(FtpEntry e, Ios ios, {required bool last}) {
     final pinned = !remote && e.isDir && app.settings.pinned.contains(_join(e.name));
-    final (icon, color) = iconFor(e.name, e.isDir, pinned: pinned);
+    final (icon, color) = iconFor(e.name, e.isDir, ios, pinned: pinned);
     final selected = _sel.contains(e.name);
     final sub = [if (!e.isDir) formatSize(e.size), _date(e.modified)].where((s) => s.isNotEmpty).join('  ·  ');
-    return InkWell(
+    final selecting = _selectMode || _sel.isNotEmpty;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
-        if (_selectMode || _sel.isNotEmpty) {
+        if (selecting) {
           setState(() => selected ? _sel.remove(e.name) : _sel.add(e.name));
         } else if (e.isDir) {
           _go(_join(e.name));
@@ -785,67 +741,71 @@ class _FilePaneState extends State<FilePane> {
       },
       onLongPress: () => _context(e),
       child: Container(
-        color: selected ? cs.primaryContainer.withValues(alpha: 0.45) : null,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        color: selected ? ios.blue.withValues(alpha: 0.12) : ios.card,
+        padding: const EdgeInsets.only(left: 14),
         child: Row(children: [
-          if (_selectMode || _sel.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(right: 8), child: Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined, color: selected ? cs.primary : cs.outline)),
+          if (selecting)
+            Padding(padding: const EdgeInsets.only(right: 10), child: Icon(selected ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle, size: 24, color: selected ? ios.blue : ios.tertiary)),
           Icon(icon, color: color, size: 32),
           const SizedBox(width: 12),
           Expanded(
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-            if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-          ])),
-          if (e.isDir) Icon(Icons.chevron_right_rounded, color: cs.outline),
+            child: Container(
+              decoration: BoxDecoration(border: last ? null : Border(bottom: BorderSide(color: ios.separator, width: Ios.hairline))),
+              padding: const EdgeInsets.only(right: 14),
+              child: Row(children: [
+                Expanded(
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 17, color: ios.label)),
+                    if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: ios.secondary)),
+                  ]),
+                ),
+                if (e.isDir) Icon(CupertinoIcons.chevron_forward, size: 16, color: ios.tertiary),
+              ]),
+            ),
+          ),
         ]),
       ),
     );
   }
 
-  Widget _actionBar(ColorScheme cs) {
+  Widget _actionBar(Ios ios) {
     final sel = _selected();
-    return Material(
-      elevation: 8,
-      color: cs.surfaceContainerHigh,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(children: [
-            Text('${_sel.length} selected', style: const TextStyle(fontWeight: FontWeight.w600)),
-            const Spacer(),
-            TextButton(onPressed: () => setState(_sel.clear), child: const Text('None')),
-            const SizedBox(width: 4),
-            if (remote)
-              FilledButton.icon(onPressed: () => _download(sel), icon: const Icon(Icons.download_rounded), label: const Text('Download'))
-            else
-              FilledButton.icon(onPressed: app.isPaired ? () => _send(sel) : null, icon: const Icon(Icons.send_rounded), label: Text('Send to ${app.peerName.isEmpty ? 'peer' : app.peerName}')),
-          ]),
+    return Container(
+      decoration: BoxDecoration(color: ios.bar, border: Border(top: BorderSide(color: ios.separator, width: Ios.hairline))),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Row(children: [
+        Text('${_sel.length} selected', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: ios.label)),
+        CupertinoButton(padding: const EdgeInsets.symmetric(horizontal: 10), minimumSize: const Size(32, 32), onPressed: () => setState(_sel.clear), child: const Text('None')),
+        const Spacer(),
+        SizedBox(
+          width: 190,
+          child: remote
+              ? IosButton(label: 'Download', icon: CupertinoIcons.cloud_download, onPressed: () => _download(sel))
+              : IosButton(label: 'Send to ${app.peerName.isEmpty ? 'peer' : app.peerName}', icon: CupertinoIcons.paperplane, onPressed: app.isPaired ? () => _send(sel) : null),
         ),
-      ),
+      ]),
     );
   }
 
-  Widget _skeleton(ColorScheme cs) => ListView.builder(
+  Widget _skeleton(Ios ios) => ListView.builder(
         itemCount: 9,
-        itemExtent: 62,
-        itemBuilder: (_, i) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        itemExtent: 60,
+        itemBuilder: (_, i) => Container(
+          color: ios.card,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(children: [
-            _shimmer(32, 32, cs, radius: 8),
+            _Shimmer(width: 32, height: 32, radius: 8, color: ios.label),
             const SizedBox(width: 12),
-            Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [_shimmer(140 + (i % 3) * 40, 12, cs), const SizedBox(height: 6), _shimmer(90, 9, cs)])),
+            Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [_Shimmer(width: 140 + (i % 3) * 40, height: 12, radius: 6, color: ios.label), const SizedBox(height: 6), _Shimmer(width: 90, height: 9, radius: 5, color: ios.label)])),
           ]),
         ),
       );
-
-  Widget _shimmer(double w, double h, ColorScheme cs, {double radius = 6}) => _Shimmer(width: w, height: h, radius: radius);
 }
 
 class _Shimmer extends StatefulWidget {
   final double width, height, radius;
-  const _Shimmer({required this.width, required this.height, required this.radius});
+  final Color color;
+  const _Shimmer({required this.width, required this.height, required this.radius, required this.color});
   @override
   State<_Shimmer> createState() => _ShimmerState();
 }
@@ -859,11 +819,9 @@ class _ShimmerState extends State<_Shimmer> with SingleTickerProviderStateMixin 
   }
 
   @override
-  Widget build(BuildContext context) {
-    final base = Theme.of(context).colorScheme.onSurface;
-    return AnimatedBuilder(
+  Widget build(BuildContext context) => AnimatedBuilder(
         animation: _c,
         builder: (_, __) => Container(
-            width: widget.width, height: widget.height, decoration: BoxDecoration(color: base.withValues(alpha: 0.06 + 0.08 * _c.value), borderRadius: BorderRadius.circular(widget.radius))));
-  }
+            width: widget.width, height: widget.height, decoration: BoxDecoration(color: widget.color.withValues(alpha: 0.06 + 0.08 * _c.value), borderRadius: BorderRadius.circular(widget.radius))),
+      );
 }

@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../app_state.dart';
+import '../services/app_log.dart';
+import 'ios.dart';
 
 class SettingsPage extends StatefulWidget {
   final AppState app;
@@ -27,111 +29,126 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
+  Widget _field(TextEditingController c, {required ValueChanged<String> onChanged, bool enabled = true, bool decimal = false}) => SizedBox(
+        width: 110,
+        child: CupertinoTextField(
+          controller: c,
+          enabled: enabled,
+          textAlign: TextAlign.end,
+          decoration: null,
+          keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+          style: TextStyle(fontSize: 17, color: enabled ? Ios.of(context).blue : Ios.of(context).tertiary),
+          onChanged: onChanged,
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final s = app.settings;
-    final cs = Theme.of(context).colorScheme;
-    Widget section(String t) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 20, 4, 8), child: Text(t.toUpperCase(), style: TextStyle(color: cs.primary, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: 1)));
-    return SafeArea(
-      bottom: false,
-      child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 32), children: [
-        Text('Settings', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-        section('Appearance'),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'system', label: Text('System'), icon: Icon(Icons.brightness_auto_rounded)),
-            ButtonSegment(value: 'light', label: Text('Light'), icon: Icon(Icons.light_mode_rounded)),
-            ButtonSegment(value: 'dark', label: Text('Dark'), icon: Icon(Icons.dark_mode_rounded)),
-          ],
-          selected: {s.theme},
-          onSelectionChanged: (v) {
-            s.theme = v.first;
-            widget.onTheme(v.first);
-            setState(() {});
-          },
-        ),
-        section('Server'),
-        TextField(
-          controller: _port,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'FTP port (1024-65535)', helperText: 'Applied the next time the server starts', border: OutlineInputBorder()),
-          onChanged: (v) {
-            final n = int.tryParse(v);
-            if (n != null && n >= 1024 && n <= 65535) s.port = n;
-          },
-        ),
-        SwitchListTile(
-          title: const Text('Start server when the app opens'),
-          value: s.autoStart,
-          onChanged: (v) => setState(() => s.autoStart = v),
-        ),
-        SwitchListTile(
-          title: const Text('Keep awake while the server runs'),
-          subtitle: const Text('Prevents sleep so transfers are not interrupted'),
-          value: s.keepAwake,
-          onChanged: (v) async {
-            setState(() => s.keepAwake = v);
-            try {
-              if (app.serverRunning) await (v ? WakelockPlus.enable() : WakelockPlus.disable());
-            } catch (_) {}
-          },
-        ),
-        section('Speed'),
-        SwitchListTile(
-          title: const Text('No speed limit'),
-          value: s.noSpeedLimit,
-          onChanged: (v) => setState(() => s.noSpeedLimit = v),
-        ),
-        TextField(
-          controller: _limit,
-          enabled: !s.noSpeedLimit,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Limit per transfer (Mbps)', helperText: 'Each parallel transfer gets its own cap (0.1 - 10000)', border: OutlineInputBorder()),
-          onChanged: (v) {
-            final d = double.tryParse(v);
-            if (d != null && d >= 0.1 && d <= 10000) s.speedLimitMbps = d;
-          },
-        ),
-        section('Storage'),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.folder_rounded),
-          title: const Text('Shared folder'),
-          subtitle: Text(app.sharedFolder),
-          trailing: TextButton(
-              onPressed: Platform.isIOS
-                  ? null
-                  : () async {
-                      try {
-                        final path = await FilePicker.getDirectoryPath();
-                        if (path != null) {
-                          await app.changeSharedFolder(path);
-                          setState(() {});
-                        }
-                      } catch (e) {
-                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    final ios = Ios.of(context);
+    return IosPage(
+      title: 'Settings',
+      children: [
+        IosSection(header: 'Appearance', children: [
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: SizedBox(
+              width: double.infinity,
+              child: CupertinoSlidingSegmentedControl<String>(
+                groupValue: s.theme,
+                children: const {'system': Text('System'), 'light': Text('Light'), 'dark': Text('Dark')},
+                onValueChanged: (v) {
+                  if (v == null) return;
+                  s.theme = v;
+                  widget.onTheme(v);
+                  setState(() {});
+                },
+              ),
+            ),
+          ),
+        ]),
+        IosSection(header: 'Server', footer: 'The port applies the next time the server starts.', children: [
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.number, ios.blue),
+            title: 'FTP Port',
+            trailing: _field(_port, onChanged: (v) {
+              final n = int.tryParse(v);
+              if (n != null && n >= 1024 && n <= 65535) s.port = n;
+            }),
+          ),
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.power, ios.green),
+            title: 'Start Server on Launch',
+            trailing: CupertinoSwitch(value: s.autoStart, onChanged: (v) => setState(() => s.autoStart = v)),
+          ),
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.sun_max_fill, ios.orange),
+            title: 'Keep Awake',
+            subtitle: 'Stops sleep while the server runs',
+            trailing: CupertinoSwitch(
+              value: s.keepAwake,
+              onChanged: (v) async {
+                setState(() => s.keepAwake = v);
+                try {
+                  if (app.serverRunning) await (v ? WakelockPlus.enable() : WakelockPlus.disable());
+                } catch (_) {}
+              },
+            ),
+          ),
+        ]),
+        IosSection(header: 'Speed', footer: 'Each parallel transfer gets its own cap (0.1 - 10000 Mbps).', children: [
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.speedometer, ios.purple),
+            title: 'No Speed Limit',
+            trailing: CupertinoSwitch(value: s.noSpeedLimit, onChanged: (v) => setState(() => s.noSpeedLimit = v)),
+          ),
+          IosRow(
+            title: 'Limit per Transfer (Mbps)',
+            trailing: _field(_limit, enabled: !s.noSpeedLimit, decimal: true, onChanged: (v) {
+              final d = double.tryParse(v);
+              if (d != null && d >= 0.1 && d <= 10000) s.speedLimitMbps = d;
+            }),
+          ),
+        ]),
+        IosSection(header: 'Storage', children: [
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.folder_fill, ios.orange),
+            title: 'Shared Folder',
+            subtitle: app.sharedFolder,
+            chevron: !Platform.isIOS,
+            onTap: Platform.isIOS
+                ? null
+                : () async {
+                    try {
+                      final path = await FilePicker.getDirectoryPath();
+                      if (path != null) {
+                        await app.changeSharedFolder(path);
+                        setState(() {});
                       }
-                    },
-              child: const Text('Change…')),
-        ),
-        section('Diagnostics'),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.description_outlined),
-          title: const Text('Share transfer log'),
-          onTap: () async {
-            final text = app.logText();
-            if (text.isEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('The log is empty - no failed transfers yet.')));
-              return;
-            }
-            await SharePlus.instance.share(ShareParams(files: [XFile(app.logPath)], subject: 'WarpFTP transfer log'));
-          },
-        ),
-        const SizedBox(height: 12),
-        Center(child: Text('WarpFTP · protocol v1', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12))),
-      ]),
+                    } catch (e, st) {
+                      appLog.error('settings', e, st, 'Changing shared folder failed');
+                      if (context.mounted) await iosAlert(context, 'Couldn\'t change the folder', '$e');
+                    }
+                  },
+          ),
+        ]),
+        IosSection(header: 'Diagnostics', children: [
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.doc_text, ios.gray),
+            title: 'Share Transfer Log',
+            chevron: true,
+            onTap: () async {
+              final text = app.logText();
+              if (text.isEmpty) {
+                await iosAlert(context, 'Log is empty', 'No failed transfers yet.');
+                return;
+              }
+              await SharePlus.instance.share(ShareParams(files: [XFile(app.logPath)], subject: 'WarpFTP transfer log'));
+            },
+          ),
+        ]),
+        Padding(padding: const EdgeInsets.only(top: 20), child: Center(child: Text('WarpFTP · protocol v1', style: TextStyle(fontSize: 13, color: ios.secondary)))),
+      ],
     );
   }
 }

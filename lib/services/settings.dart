@@ -31,7 +31,7 @@ class Settings {
   set autoStart(bool v) => _p.setBool('autoStart', v);
 
   /// 'system' | 'light' | 'dark'
-  String get theme => _p.getString('theme') ?? 'dark';
+  String get theme => _p.getString('theme') ?? 'system';
   set theme(String v) => _p.setString('theme', v);
 
   bool get onboarded => _p.getBool('onboarded') ?? false;

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,18 +35,18 @@ void main() {
     await tester.pumpWidget(WarpApp(app: app));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('WarpFTP'), findsWidgets);
-    expect(find.text('Scan QR'), findsOneWidget);
+    expect(find.text('Scan QR Code'), findsOneWidget);
     // Files / Transfers hidden until paired
     expect(find.text('Files'), findsNothing);
     expect(find.text('Transfers'), findsNothing);
 
     await tester.runAsync(app.startServer);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Stop server'), findsOneWidget);
+    expect(find.text('Stop Server'), findsOneWidget);
 
     await tester.tap(find.text('Settings'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('No speed limit'), findsOneWidget);
+    expect(find.text('No Speed Limit'), findsOneWidget);
 
     // a running transfer card with graph
     final t = TransferItem(id: 'x', name: 'movie.mkv', outgoing: true, total: 1000)
@@ -61,12 +62,12 @@ void main() {
     expect(find.text('movie.mkv'), findsOneWidget);
     expect(find.textContaining('42%'), findsOneWidget);
     expect(find.textContaining('ETA 1:05'), findsOneWidget);
-    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+    expect(find.byIcon(CupertinoIcons.pause_circle), findsOneWidget);
     t.state = TState.failed;
     t.error = 'The connection to the other device was lost.';
     t.touch();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byIcon(Icons.refresh_rounded), findsOneWidget);
+    expect(find.byIcon(CupertinoIcons.arrow_clockwise_circle), findsOneWidget);
     expect(find.textContaining('connection'), findsWidgets);
 
     await tester.pumpWidget(const SizedBox());

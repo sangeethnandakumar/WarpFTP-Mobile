@@ -3,16 +3,17 @@ import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'app_state.dart';
 import 'services/app_log.dart';
 import 'services/platform_services.dart';
 import 'ui/files_page.dart';
+import 'ui/ios.dart';
 import 'ui/logs_page.dart';
-import 'ui/onboarding.dart';
 import 'ui/settings_page.dart';
 import 'ui/share_page.dart';
 import 'ui/transfers_page.dart';
@@ -46,40 +47,16 @@ class WarpApp extends StatefulWidget {
 
 class _WarpAppState extends State<WarpApp> {
   late String _theme = widget.app.settings.theme;
-  late bool _onboarded = widget.app.settings.onboarded;
-
-  ThemeData _build(ColorScheme cs) => ThemeData(
-        useMaterial3: true,
-        colorScheme: cs,
-        scaffoldBackgroundColor: cs.brightness == Brightness.dark ? Color.alphaBlend(cs.primary.withValues(alpha: 0.03), const Color(0xFF0E1116)) : null,
-        pageTransitionsTheme: const PageTransitionsTheme(builders: {
-          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-        }),
-        navigationBarTheme: NavigationBarThemeData(
-          height: 68,
-          indicatorShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        ),
-        snackBarTheme: SnackBarThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-      );
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF4F8CFF);
-    final light = ColorScheme.fromSeed(seedColor: seed);
-    final dark = ColorScheme.fromSeed(seedColor: seed, brightness: Brightness.dark);
     return MaterialApp(
       title: 'WarpFTP',
       debugShowCheckedModeBanner: false,
       themeMode: switch (_theme) { 'light' => ThemeMode.light, 'dark' => ThemeMode.dark, _ => ThemeMode.system },
-      theme: _build(light),
-      darkTheme: _build(dark),
-      home: _onboarded
-          ? Shell(app: widget.app, onTheme: (t) => setState(() => _theme = t))
-          : Onboarding(onDone: () {
-              widget.app.settings.onboarded = true;
-              setState(() => _onboarded = true);
-            }),
+      theme: Ios.theme(Brightness.light),
+      darkTheme: Ios.theme(Brightness.dark),
+      home: Shell(app: widget.app, onTheme: (t) => setState(() => _theme = t)),
     );
   }
 }
@@ -139,37 +116,35 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final ios = Ios.of(context);
+    SystemChrome.setSystemUIOverlayStyle(ios.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark);
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
         final paired = app.isPaired;
         final active = app.hub.activeCount;
-        final dests = <(String, IconData, IconData, Widget Function())>[
-          ('Share', Icons.qr_code_2_outlined, Icons.qr_code_2_rounded, () => SharePage(app: app)),
-          if (paired) ('Files', Icons.folder_outlined, Icons.folder_rounded, () => FilesPage(app: app)),
-          if (paired) ('Transfers', Icons.swap_vert_outlined, Icons.swap_vert_rounded, () => TransfersPage(app: app)),
-          ('Settings', Icons.settings_outlined, Icons.settings_rounded, () => SettingsPage(app: app, onTheme: widget.onTheme)),
-          ('Logs', Icons.bug_report_outlined, Icons.bug_report_rounded, () => const LogsPage()),
+        final dests = <({String label, IconData icon, IconData activeIcon, int badge, Widget Function() page})>[
+          (label: 'Share', icon: CupertinoIcons.qrcode, activeIcon: CupertinoIcons.qrcode, badge: 0, page: () => SharePage(app: app)),
+          if (paired) (label: 'Files', icon: CupertinoIcons.folder, activeIcon: CupertinoIcons.folder_fill, badge: 0, page: () => FilesPage(app: app)),
+          if (paired) (label: 'Transfers', icon: CupertinoIcons.arrow_up_arrow_down_circle, activeIcon: CupertinoIcons.arrow_up_arrow_down_circle_fill, badge: active, page: () => TransfersPage(app: app)),
+          (label: 'Settings', icon: CupertinoIcons.gear, activeIcon: CupertinoIcons.gear_solid, badge: 0, page: () => SettingsPage(app: app, onTheme: widget.onTheme)),
+          (label: 'Logs', icon: CupertinoIcons.ant, activeIcon: CupertinoIcons.ant_fill, badge: 0, page: () => const LogsPage()),
         ];
         final idx = _index.clamp(0, dests.length - 1);
         return Scaffold(
+          backgroundColor: ios.bg,
           body: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 250),
-            switchInCurve: Curves.easeOutCubic,
-            transitionBuilder: (c, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0.02, 0), end: Offset.zero).animate(a), child: c)),
-            child: KeyedSubtree(key: ValueKey(dests[idx].$1), child: dests[idx].$4()),
+            duration: const Duration(milliseconds: 200),
+            transitionBuilder: (c, a) => FadeTransition(opacity: a, child: c),
+            child: KeyedSubtree(key: ValueKey(dests[idx].label), child: dests[idx].page()),
           ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: idx,
-            onDestinationSelected: (i) => setState(() => _index = i),
-            destinations: [
-              for (final d in dests)
-                NavigationDestination(
-                  icon: d.$1 == 'Transfers' ? Badge(isLabelVisible: active > 0, label: Text('$active'), child: Icon(d.$2)) : Icon(d.$2),
-                  selectedIcon: d.$1 == 'Transfers' ? Badge(isLabelVisible: active > 0, label: Text('$active'), child: Icon(d.$3)) : Icon(d.$3),
-                  label: d.$1,
-                ),
-            ],
+          bottomNavigationBar: IosTabBar(
+            index: idx,
+            onTap: (i) {
+              PlatformServices.instance.hapticLight();
+              setState(() => _index = i);
+            },
+            items: [for (final d in dests) (label: d.label, icon: d.icon, activeIcon: d.activeIcon, badge: d.badge)],
           ),
         );
       },

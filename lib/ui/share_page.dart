@@ -186,7 +186,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
               ],
               const SizedBox(height: 20),
               if (running) _infoTile(context, Icons.lan_rounded, 'Address', app.ftpUrl, copy: true),
-              _infoTile(context, Icons.folder_rounded, 'Shared folder', app.sharedFolder, trailing: TextButton(onPressed: _changeFolder, child: const Text('Change…'))),
+              _infoTile(context, Icons.folder_rounded, Platform.isIOS ? 'Shared folder (Files app > WarpFTP)' : 'Shared folder', app.sharedFolder, trailing: Platform.isIOS ? null : TextButton(onPressed: _changeFolder, child: const Text('Change…'))),
               const SizedBox(height: 8),
               TextField(
                 controller: _name,
@@ -212,12 +212,11 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     try {
       final path = await FilePicker.getDirectoryPath();
       if (path != null) {
-        if (!Directory(path).existsSync()) return;
         await app.changeSharedFolder(path);
       }
     } catch (e, st) {
       appLog.error('share', e, st, 'Changing shared folder failed');
-      _toast('Couldn\'t change the folder: $e');
+      _toast(e is String ? e : 'Couldn\'t change the folder: $e');
     }
   }
 

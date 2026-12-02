@@ -100,13 +100,19 @@ class _SettingsPageState extends State<SettingsPage> {
           title: const Text('Shared folder'),
           subtitle: Text(app.sharedFolder),
           trailing: TextButton(
-              onPressed: () async {
-                final path = await FilePicker.getDirectoryPath();
-                if (path != null && Directory(path).existsSync()) {
-                  await app.changeSharedFolder(path);
-                  setState(() {});
-                }
-              },
+              onPressed: Platform.isIOS
+                  ? null
+                  : () async {
+                      try {
+                        final path = await FilePicker.getDirectoryPath();
+                        if (path != null) {
+                          await app.changeSharedFolder(path);
+                          setState(() {});
+                        }
+                      } catch (e) {
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                      }
+                    },
               child: const Text('Change…')),
         ),
         section('Diagnostics'),

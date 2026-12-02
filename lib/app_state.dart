@@ -86,9 +86,18 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
       _logDir = (await getApplicationSupportDirectory()).path;
     }
     await Directory(_tempDir).create(recursive: true);
-    if (settings.sharedFolder.isEmpty || !Directory(settings.sharedFolder).existsSync()) {
-      settings.sharedFolder = baseDir != null ? p.join(baseDir, 'share') : await _defaultShared();
+    final fallback = baseDir != null ? p.join(baseDir, 'share') : await _defaultShared();
+    var shared = settings.sharedFolder;
+    // iOS: only the app's own Documents folder gives full create/read/update/delete. A folder picked in the
+    // Files app lives in a File Provider container the app is not allowed to list ("Operation not permitted").
+    if (Platform.isIOS && baseDir == null) shared = fallback;
+    if (shared.isEmpty || !await isWritableFolder(shared)) {
+      if (shared.isNotEmpty && shared != fallback) {
+        appLog.warn('storage', 'Shared folder "$shared" is not readable/writable; using "$fallback" instead.');
+      }
+      shared = fallback;
     }
+    settings.sharedFolder = shared;
     await Directory(settings.sharedFolder).create(recursive: true);
     hub.root = settings.sharedFolder;
     _finSub = hub.finished.listen(_onTransferFinished);
@@ -201,7 +210,30 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
     return List.generate(4, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
   }
 
+  /// True when [dir] exists (or can be created) and we can list, create and delete inside it.
+  static Future<bool> isWritableFolder(String dir) async {
+    try {
+      final d = Directory(dir);
+      await d.create(recursive: true);
+      await d.list().take(1).toList();
+      final probe = File(p.join(dir, '.warpftp-write-test'));
+      await probe.writeAsString('ok');
+      await probe.delete();
+      return true;
+    } catch (e, st) {
+      appLog.error('storage', e, st, 'Folder "$dir" failed the read/write check');
+      return false;
+    }
+  }
+
+  /// Switches the shared folder. Throws a readable message if the app cannot fully use it.
   Future<void> changeSharedFolder(String path) async {
+    if (Platform.isIOS) {
+      throw 'On iPhone, WarpFTP shares its own folder (Files app > WarpFTP). Other folders are not accessible to apps.';
+    }
+    if (!await isWritableFolder(path)) {
+      throw 'WarpFTP can\'t read and write in that folder. Pick a different one.';
+    }
     settings.sharedFolder = path;
     hub.root = path;
     if (serverRunning) {

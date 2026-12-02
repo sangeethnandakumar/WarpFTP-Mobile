@@ -48,6 +48,7 @@ class FtpServer {
   int get port => _server?.port ?? 0;
 
   Future<int> start(int port) async {
+    await Directory(root).create(recursive: true); // the share must exist before anyone connects
     _server = await ServerSocket.bind(InternetAddress.anyIPv4, port, shared: false);
     _server!.listen(_accept, onError: (_) {});
     return _server!.port;
@@ -209,6 +210,7 @@ class _Session {
     close();
   }
 
+  String _lastListError = '';
   bool _transferActive = false;
   bool _abortRequested = false;
 
@@ -385,8 +387,8 @@ class _Session {
           try {
             await Directory(p).create(recursive: true);
             _reply('257 "${srv.ftpPathOf(cwd, arg)}" created');
-          } catch (_) {
-            _reply('550 Cannot create directory');
+          } catch (e) {
+            _reply('550 Cannot create directory: ${_why(e)} [$p]');
           }
         }
       case 'RMD':
@@ -578,9 +580,18 @@ class _Session {
 
   // ---- commands ---------------------------------------------------------------------------
 
+  /// One-line OS reason for an I/O failure, so the other device can show the real cause.
+  static String _why(Object e) {
+    if (e is FileSystemException) return '${e.osError?.message ?? e.message} (errno ${e.osError?.errorCode ?? 0})';
+    return e.toString().split(RegExp(r'\s+')).join(' ');
+  }
+
   Future<List<FtpEntry>?> _entries(String localPath) async {
     final dir = Directory(localPath);
-    if (!await dir.exists()) return null;
+    if (!await dir.exists()) {
+      _lastListError = 'not found: $localPath';
+      return null;
+    }
     final out = <FtpEntry>[];
     await for (final e in dir.list(followLinks: false)) {
       final name = e.uri.pathSegments.lastWhere((s) => s.isNotEmpty, orElse: () => '');
@@ -615,7 +626,7 @@ class _Session {
       entries = await _entries(target);
     }
     if (entries == null) {
-      _reply('550 No such directory');
+      _reply('550 No such directory ($_lastListError)');
       return;
     }
     final data = await _openData();
@@ -766,8 +777,8 @@ class _Session {
       } else {
         sink = file.openWrite();
       }
-    } catch (_) {
-      _reply('550 Cannot create file');
+    } catch (e) {
+      _reply('550 Cannot create file: ${_why(e)} [$p]');
       return;
     }
     final data = await _openData();

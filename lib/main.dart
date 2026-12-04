@@ -98,8 +98,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void _onApp() {
     final paired = app.isPaired;
     if (paired && !_wasPaired) {
+      app.filesTab = 1; // land on the other device's folders, not our own
       _autoSwitch?.cancel();
-      _autoSwitch = Timer(const Duration(milliseconds: 1300), () {
+      _autoSwitch = Timer(const Duration(milliseconds: 700), () {
         if (mounted && app.isPaired && _index == 0) setState(() => _index = 1);
       });
     }

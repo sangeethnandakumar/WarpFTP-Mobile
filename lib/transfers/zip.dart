@@ -436,3 +436,37 @@ Future<void> _extractEntry(RandomAccessFile raf, _Entry e, File out) async {
   }
 }
 
+
+/// One entry of a zip archive, for in-app browsing.
+class ZipEntryInfo {
+  final String name;
+  final int size;
+  final bool isDir;
+  const ZipEntryInfo(this.name, this.size, this.isDir);
+}
+
+/// Lists the entries of [zipPath] without extracting anything.
+Future<List<ZipEntryInfo>> listZipEntries(String zipPath) async {
+  final raf = await File(zipPath).open();
+  try {
+    return [
+      for (final e in await _readCentral(raf))
+        ZipEntryInfo(e.name.replaceAll('\\', '/'), e.usize, e.name.endsWith('/')),
+    ];
+  } finally {
+    await raf.close();
+  }
+}
+
+/// Extracts the single entry [entryName] of [zipPath] into [out].
+Future<void> extractZipEntry(String zipPath, String entryName, File out) async {
+  final raf = await File(zipPath).open();
+  try {
+    final entries = await _readCentral(raf);
+    final e = entries.firstWhere((x) => x.name.replaceAll('\\', '/') == entryName, orElse: () => throw const FormatException('Entry not found'));
+    await out.parent.create(recursive: true);
+    await _extractEntry(raf, e, out);
+  } finally {
+    await raf.close();
+  }
+}

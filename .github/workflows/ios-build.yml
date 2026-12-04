@@ -66,10 +66,20 @@ jobs:
           chmod 600 "$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
           echo "ASC_KEY_PATH=$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
 
-      # Generates Generated.xcconfig + installs pods; signing happens in the archive step
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cocoapods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pods-${{ runner.os }}-
+
+      # Generates Generated.xcconfig + installs pods WITHOUT compiling;
+      # the real compile and signing happen once, in the archive step
       - name: Prepare iOS build
         run: |
-          flutter build ios --release --no-codesign \
+          flutter build ios --config-only --release --no-codesign \
             --build-name=${{ steps.ver.outputs.ver }} \
             --build-number=${{ github.run_number }}
 

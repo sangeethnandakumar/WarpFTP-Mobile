@@ -9,7 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../app_state.dart';
 import '../protocol/connection_info.dart';
 import '../services/app_log.dart';
-import '../services/platform_services.dart';
+import 'connect_page.dart';
 import 'ios.dart';
 import 'scan_page.dart';
 import 'widgets.dart';
@@ -80,13 +80,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
       return;
     }
     setState(() => _clipCode = null);
-    try {
-      await app.connect(info);
-    } catch (e, st) {
-      appLog.error('pairing', e, st, 'Connect failed');
-      PlatformServices.instance.hapticError();
-      if (mounted) await iosAlert(context, 'Couldn\'t connect', e.toString());
-    }
+    await Navigator.of(context).push<bool>(CupertinoPageRoute(builder: (_) => ConnectPage(app: app, info: info), fullscreenDialog: true));
   }
 
   void _toast(String m) => ScaffoldMessenger.of(context)

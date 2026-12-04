@@ -15,6 +15,7 @@ import '../services/app_log.dart';
 import '../services/platform_services.dart';
 import '../transfers/zip.dart';
 import 'ios.dart';
+import 'preview_page.dart';
 import 'widgets.dart';
 
 /// Top-level so it can run in a background isolate (keeps 10 000-entry folders smooth).
@@ -46,8 +47,9 @@ class FilesPage extends StatefulWidget {
 class _FilesPageState extends State<FilesPage> {
   final ValueNotifier<String> localDir = ValueNotifier('');
   final ValueNotifier<String> remoteDir = ValueNotifier('/');
-  int _tab = 0;
-  final _pc = PageController();
+  // Remembered in AppState so the Files tab keeps the user's choice (and opens on the peer after pairing).
+  late int _tab = widget.app.filesTab;
+  late final _pc = PageController(initialPage: _tab);
 
   @override
   void dispose() {
@@ -89,6 +91,7 @@ class _FilesPageState extends State<FilesPage> {
               onValueChanged: (v) {
                 if (v == null) return;
                 setState(() => _tab = v);
+                app.filesTab = v;
                 _pc.animateToPage(v, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
               },
             ),
@@ -98,7 +101,10 @@ class _FilesPageState extends State<FilesPage> {
           bottom: false,
           child: PageView(
             controller: _pc,
-            onPageChanged: (i) => setState(() => _tab = i),
+            onPageChanged: (i) {
+              app.filesTab = i;
+              setState(() => _tab = i);
+            },
             children: [_KeepAlive(child: local), _KeepAlive(child: peer)],
           ),
         ),
@@ -467,6 +473,7 @@ class _FilePaneState extends State<FilePane> {
         if (!remote) a('Send to ${app.peerName.isEmpty ? 'peer' : app.peerName}', CupertinoIcons.paperplane, 'send'),
         if (remote) a('Download', CupertinoIcons.cloud_download, 'download'),
         if (e.isDir && !multi) a('Open', CupertinoIcons.folder_open, 'open'),
+        if (!e.isDir && !multi && previewKind(e.name) != null) a('Preview', CupertinoIcons.eye, 'preview'),
         if (!e.isDir && !remote && !multi) a('Open With…', CupertinoIcons.arrow_up_right_square, 'openfile'),
         if (!multi) a('Rename', CupertinoIcons.pencil, 'rename'),
         if (!remote && e.isDir && !multi) a(pinned ? 'Unpin Folder' : 'Pin Folder', CupertinoIcons.pin, 'pin'),
@@ -484,6 +491,8 @@ class _FilePaneState extends State<FilePane> {
         _download(items);
       case 'open':
         _go(_join(e.name));
+      case 'preview':
+        await _preview(e);
       case 'openfile':
         final r = await OpenFilex.open(_join(e.name));
         if (r.type != ResultType.done && mounted) await iosAlert(context, 'Can\'t open', 'No app can open this file.');
@@ -499,6 +508,9 @@ class _FilePaneState extends State<FilePane> {
         await _load();
     }
   }
+
+  Future<void> _preview(FtpEntry e) => openPreview(context, app,
+      name: e.name, localPath: remote ? null : _join(e.name), remotePath: remote ? _join(e.name) : null, size: e.size);
 
   Future<void> _pickAndSend() async {
     try {
@@ -733,6 +745,8 @@ class _FilePaneState extends State<FilePane> {
           setState(() => selected ? _sel.remove(e.name) : _sel.add(e.name));
         } else if (e.isDir) {
           _go(_join(e.name));
+        } else if (previewKind(e.name) != null) {
+          _preview(e);
         } else if (!remote) {
           OpenFilex.open(_join(e.name));
         } else {

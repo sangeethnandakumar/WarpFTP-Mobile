@@ -50,6 +50,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   String _logDir = '';
   String defaultDeviceName = 'This device';
   bool ready = false;
+  /// Which page of the (narrow) Files tab is showing: 0 = this device, 1 = the paired device.
+  int filesTab = 0;
   String _lastPeerName = '';
   StreamSubscription? _evSub, _finSub;
 

@@ -136,7 +136,8 @@ class IosRow extends StatelessWidget {
   final bool destructive;
   final bool chevron;
   final Color? titleColor;
-  const IosRow({super.key, this.leading, required this.title, this.subtitle, this.trailing, this.onTap, this.destructive = false, this.chevron = false, this.titleColor});
+  final int subtitleLines;
+  const IosRow({super.key, this.leading, required this.title, this.subtitle, this.trailing, this.onTap, this.destructive = false, this.chevron = false, this.titleColor, this.subtitleLines = 2});
 
   @override
   Widget build(BuildContext context) {
@@ -151,7 +152,7 @@ class IosRow extends StatelessWidget {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(title, style: TextStyle(fontSize: 17, color: c)),
-              if (subtitle != null) Padding(padding: const EdgeInsets.only(top: 2), child: Text(subtitle!, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: ios.secondary))),
+              if (subtitle != null) Padding(padding: const EdgeInsets.only(top: 2), child: Text(subtitle!, maxLines: subtitleLines, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: ios.secondary))),
             ]),
           ),
           if (trailing != null) trailing!,

@@ -195,7 +195,9 @@ class _FilePaneState extends State<FilePane> {
     final so = app.settings.sortFor(side);
     _sortField = so.field;
     _asc = so.asc;
-    _path = remote ? _normRemote(app.settings.lastRemoteDir) : (app.settings.lastLocalDir.isNotEmpty && Directory(app.settings.lastLocalDir).existsSync() ? app.settings.lastLocalDir : app.sharedFolder);
+    _path = remote
+        ? _normRemote(app.settings.lastRemoteDir)
+        : (app.settings.lastLocalDir.isNotEmpty && _inRoot(app.settings.lastLocalDir) && Directory(app.settings.lastLocalDir).existsSync() ? app.settings.lastLocalDir : app.sharedFolder);
     (remote ? widget.remoteDir : widget.localDir).value = _path;
     _sub = app.folderChanged.listen((e) {
       if (e.remote != remote) return;
@@ -296,7 +298,18 @@ class _FilePaneState extends State<FilePane> {
     }
   }
 
+  /// Phones (esp. iOS) sandbox each app: local browsing is locked to the shared folder, never above it.
+  bool get _locked => !remote && AppState.isMobile;
+
+  bool _inRoot(String path) {
+    if (!_locked) return true;
+    final root = p.normalize(p.absolute(app.sharedFolder));
+    final x = p.normalize(p.absolute(path));
+    return x == root || p.isWithin(root, x);
+  }
+
   void _go(String path) {
+    if (!_inRoot(path)) path = app.sharedFolder;
     setState(() {
       _path = path;
       _sel.clear();
@@ -307,7 +320,7 @@ class _FilePaneState extends State<FilePane> {
     _load();
   }
 
-  bool get _atRoot => remote ? _path == '/' : p.dirname(_path) == _path;
+  bool get _atRoot => remote ? _path == '/' : (p.dirname(_path) == _path || !_inRoot(p.dirname(_path)));
   void _up() => _go(remote ? _normRemote(p.posix.dirname(_path)) : p.dirname(_path));
 
   String _join(String name) => remote ? (_path == '/' ? '/$name' : '$_path/$name') : p.join(_path, name);
@@ -627,7 +640,9 @@ class _FilePaneState extends State<FilePane> {
       );
 
   Widget _header(Ios ios) {
-    final title = _path == '/' ? (remote ? (app.peerName.isEmpty ? 'Root' : app.peerName) : 'Root') : (remote ? p.posix.basename(_path) : p.basename(_path));
+    final title = _path == '/'
+        ? (remote ? (app.peerName.isEmpty ? 'Root' : app.peerName) : 'Root')
+        : (_locked && _atRoot ? 'Shared Folder' : (remote ? p.posix.basename(_path) : p.basename(_path)));
     return Container(
       color: ios.bar,
       child: Column(children: [
@@ -723,10 +738,10 @@ class _FilePaneState extends State<FilePane> {
         );
     final chips = <Widget>[];
     for (final (label, path) in candidates) {
-      if (Directory(path).existsSync()) chips.add(chip(label, () => _go(path)));
+      if (_inRoot(path) && Directory(path).existsSync()) chips.add(chip(label, () => _go(path)));
     }
     for (final pin in app.settings.pinned) {
-      if (Directory(pin).existsSync()) chips.add(chip(p.basename(pin), () => _go(pin), color: ios.purple, icon: CupertinoIcons.pin_fill));
+      if (_inRoot(pin) && Directory(pin).existsSync()) chips.add(chip(p.basename(pin), () => _go(pin), color: ios.purple, icon: CupertinoIcons.pin_fill));
     }
     if (chips.isEmpty) return const SizedBox();
     return Container(color: ios.bar, height: 44, child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(12, 4, 12, 8), children: chips));

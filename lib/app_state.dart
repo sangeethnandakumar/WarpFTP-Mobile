@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -50,6 +51,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   String _logDir = '';
   String defaultDeviceName = 'This device';
   bool ready = false;
+  /// Installed version as major.minor.patch (CI sets the patch to the build run number).
+  String appVersion = '';
   /// Which page of the (narrow) Files tab is showing: 0 = this device, 1 = the paired device.
   int filesTab = 0;
   String _lastPeerName = '';
@@ -60,11 +63,17 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   // ---- init -------------------------------------------------------------------------------
 
+  /// Phones have no Start/Stop controls: the server runs whenever there is a network.
+  static bool get isMobile => Platform.isIOS || Platform.isAndroid;
+
   /// Test hook: pretend this is the LAN address (e.g. 127.0.0.1) and use [baseDir] instead of plugin dirs.
   String? lanOverride;
 
   Future<void> init({String? baseDir}) async {
     settings = await Settings.load();
+    try {
+      appVersion = (await PackageInfo.fromPlatform()).version;
+    } catch (_) {}
     try {
       final di = DeviceInfoPlugin();
       if (Platform.isAndroid) {
@@ -105,8 +114,9 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
     _finSub = hub.finished.listen(_onTransferFinished);
     hub.addListener(notifyListeners);
     ready = true;
+    if (!hasDeviceName) serverMessage = nameRequiredMessage;
     notifyListeners();
-    if (settings.autoStart && baseDir == null) {
+    if ((settings.autoStart || isMobile) && baseDir == null) {
       unawaited(startServer());
     }
   }
@@ -129,6 +139,25 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   @override
   String get deviceName => settings.deviceName.trim().isEmpty ? defaultDeviceName : settings.deviceName.trim();
 
+  /// A server can only run, and a connection only be made, once the user has named this device.
+  bool get hasDeviceName => settings.deviceName.trim().isNotEmpty;
+  static const nameRequiredMessage = 'Name this device to get started';
+
+  /// Saves the device name. Naming the device brings the server up (where it starts by itself);
+  /// clearing the name shuts it down again.
+  Future<void> setDeviceName(String name) async {
+    settings.deviceName = name.trim();
+    if (!hasDeviceName) {
+      if (serverState != ServerState.stopped) await stopServer();
+      serverMessage = nameRequiredMessage;
+      notifyListeners();
+    } else if (serverState != ServerState.running && serverState != ServerState.starting && (isMobile || settings.autoStart)) {
+      await startServer();
+    } else {
+      notifyListeners();
+    }
+  }
+
   // ---- server -----------------------------------------------------------------------------
 
   ConnectionInfo? get connection => serverState == ServerState.running ? ConnectionInfo(_host, _ftpPortActual, 'warp', _password, _wsPort) : null;
@@ -141,6 +170,12 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   Future<void> startServer() async {
     if (serverState == ServerState.starting || serverState == ServerState.running) return;
+    if (!hasDeviceName) {
+      serverState = ServerState.stopped;
+      serverMessage = nameRequiredMessage;
+      notifyListeners();
+      return;
+    }
     serverState = ServerState.starting;
     serverMessage = 'Starting server…';
     notifyListeners();
@@ -197,10 +232,19 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   /// Called when Wi-Fi changes: if the address we advertised is gone, stop the server.
   Future<void> onNetworkChanged() async {
-    if (serverState != ServerState.running) return;
+    if (serverState == ServerState.starting) return;
     final ip = await findLanAddress();
+    if (serverState != ServerState.running) {
+      // phones: come back up on their own as soon as a network appears
+      if (isMobile && ip != null) await startServer();
+      return;
+    }
     if (ip != _host) {
       await stopServer();
+      if (isMobile && ip != null) {
+        await startServer();
+        return;
+      }
       serverState = ServerState.error;
       serverMessage = ip == null ? 'Wi-Fi connection lost. Reconnect and start the server again.' : 'Network changed. Restart the server for a new code.';
       notifyListeners();
@@ -230,8 +274,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   /// Switches the shared folder. Throws a readable message if the app cannot fully use it.
   Future<void> changeSharedFolder(String path) async {
-    if (Platform.isIOS) {
-      throw 'On iPhone, WarpFTP shares its own folder (Files app > WarpFTP). Other folders are not accessible to apps.';
+    if (isMobile) {
+      throw 'On phones WarpFTP always shares its own folder. Other folders are not accessible to apps.';
     }
     if (!await isWritableFolder(path)) {
       throw 'WarpFTP can\'t read and write in that folder. Pick a different one.';
@@ -290,6 +334,7 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   /// Initiator side: connect to the device described by [info]. Throws a friendly message on failure.
   Future<void> connect(ConnectionInfo info) async {
+    if (!hasDeviceName) throw 'Give this device a name first.';
     if (_session != null) throw 'Already paired. Unpair first.';
     pairing = true;
     pairingStatus = 'Starting this device…';

@@ -49,6 +49,13 @@ class _SettingsPageState extends State<SettingsPage> {
     return IosPage(
       title: 'Settings',
       children: [
+        IosSection(header: 'About', children: [
+          IosRow(
+            leading: IosIconBadge(CupertinoIcons.info, ios.blue),
+            title: 'App Version',
+            trailing: Text(app.appVersion.isEmpty ? '-' : app.appVersion, style: TextStyle(fontSize: 17, color: ios.secondary)),
+          ),
+        ]),
         IosSection(header: 'Appearance', children: [
           Padding(
             padding: const EdgeInsets.all(10),
@@ -76,11 +83,12 @@ class _SettingsPageState extends State<SettingsPage> {
               if (n != null && n >= 1024 && n <= 65535) s.port = n;
             }),
           ),
-          IosRow(
-            leading: IosIconBadge(CupertinoIcons.power, ios.green),
-            title: 'Start Server on Launch',
-            trailing: CupertinoSwitch(value: s.autoStart, onChanged: (v) => setState(() => s.autoStart = v)),
-          ),
+          if (!AppState.isMobile)
+            IosRow(
+              leading: IosIconBadge(CupertinoIcons.power, ios.green),
+              title: 'Start Server on Launch',
+              trailing: CupertinoSwitch(value: s.autoStart, onChanged: (v) => setState(() => s.autoStart = v)),
+            ),
           IosRow(
             leading: IosIconBadge(CupertinoIcons.sun_max_fill, ios.orange),
             title: 'Keep Awake',
@@ -110,7 +118,7 @@ class _SettingsPageState extends State<SettingsPage> {
             }),
           ),
         ]),
-        IosSection(header: 'Storage', children: [
+        if (!AppState.isMobile) IosSection(header: 'Storage', children: [
           IosRow(
             leading: IosIconBadge(CupertinoIcons.folder_fill, ios.orange),
             title: 'Shared Folder',

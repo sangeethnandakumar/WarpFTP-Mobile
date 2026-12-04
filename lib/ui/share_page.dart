@@ -4,7 +4,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Colors, ScaffoldMessenger, SnackBar, SnackBarBehavior;
 import 'package:flutter/services.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../protocol/connection_info.dart';
@@ -66,7 +68,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
   }
 
   void _saveName() {
-    app.settings.deviceName = _name.text.trim();
+    app.setDeviceName(_name.text);
     setState(() => _saved = true);
     Future<void>.delayed(const Duration(seconds: 2), () {
       if (mounted) setState(() => _saved = false);
@@ -74,6 +76,10 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
   }
 
   Future<void> _connect(String code) async {
+    if (!app.hasDeviceName) {
+      await iosAlert(context, 'Name this device', 'Give this device a name first, so the other device knows who is connecting.');
+      return;
+    }
     final info = ConnectionInfo.tryDecode(code);
     if (info == null) {
       _toast('That doesn\'t look like a WarpFTP code.');
@@ -102,6 +108,71 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     await _connect(t);
   }
 
+  void _copyCode() {
+    Clipboard.setData(ClipboardData(text: app.encodeInfo()));
+    _toast('Connection code copied');
+  }
+
+  /// Phones: show the shared folder in the system file browser (Files on iOS).
+  Future<void> _openFolder() async {
+    final path = app.sharedFolder;
+    try {
+      if (Platform.isIOS) {
+        // The Files app opens a folder inside the app's container via this scheme.
+        final ok = await launchUrl(Uri.parse('shareddocuments://${Uri.encodeFull(path)}'));
+        if (!ok) throw 'Files app could not open the folder';
+      } else {
+        final r = await OpenFilex.open(path, type: 'resource/folder');
+        if (r.type != ResultType.done) throw r.message;
+      }
+    } catch (e, st) {
+      appLog.error('share', e, st, 'Opening the shared folder failed');
+      if (mounted) {
+        await iosAlert(context, 'Couldn\'t open the folder',
+            Platform.isIOS ? 'Open the Files app and look under On My iPhone > WarpFTP.' : 'No file manager could open this folder.');
+      }
+    }
+  }
+
+  Widget _deviceSection(Ios ios) {
+    return IosSection(
+      header: 'This device',
+      footer: Platform.isIOS ? 'Tap the folder to open it in the Files app. Files you receive land here.' : 'Tap the folder to open it. Files you receive land here.',
+      children: [
+        IosRow(
+          leading: IosIconBadge(CupertinoIcons.device_phone_portrait, ios.blue),
+          title: 'Device Name',
+          trailing: SizedBox(
+            width: 170,
+            child: CupertinoTextField(
+              controller: _name,
+              focusNode: _nameFocus,
+              maxLength: 32,
+              textAlign: TextAlign.end,
+              placeholder: 'Required',
+              decoration: null,
+              style: TextStyle(color: ios.secondary, fontSize: 17),
+              onSubmitted: (_) => _saveName(),
+              suffix: AnimatedOpacity(
+                opacity: _saved ? 1 : 0,
+                duration: const Duration(milliseconds: 250),
+                child: Padding(padding: const EdgeInsets.only(left: 6), child: Icon(CupertinoIcons.checkmark_circle_fill, size: 18, color: ios.green)),
+              ),
+            ),
+          ),
+        ),
+        IosRow(
+          leading: IosIconBadge(CupertinoIcons.folder_fill, ios.orange),
+          title: 'Shared Folder',
+          subtitle: app.sharedFolder,
+          subtitleLines: 8,
+          chevron: true,
+          onTap: _openFolder,
+        ),
+      ],
+    );
+  }
+
   Future<void> _changeFolder() async {
     try {
       final path = await FilePicker.getDirectoryPath();
@@ -118,8 +189,10 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
+        final mobile = AppState.isMobile;
         final running = app.serverRunning;
         final paired = app.isPaired;
+        final named = app.hasDeviceName;
         final starting = app.serverState == ServerState.starting || app.pairing;
         final statusText = app.pairing ? app.pairingStatus : (paired ? 'Paired with ${app.peerName}' : app.serverMessage);
         return IosPage(
@@ -147,18 +220,23 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
               IosSection(children: [
                 IosRow(leading: IosIconBadge(CupertinoIcons.link, ios.orange), title: 'Disconnected', subtitle: app.lastEnd),
               ]),
-            _qrCard(context, ios, running, paired, starting, statusText),
+            if (mobile) _deviceSection(ios),
+            _qrCard(context, ios, running, paired, starting, statusText, mobile),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
               child: paired
                   ? IosButton(label: 'Unpair', icon: CupertinoIcons.link, tinted: true, destructive: true, onPressed: app.disconnect)
                   : Column(children: [
-                      IosButton(label: 'Scan QR Code', icon: CupertinoIcons.qrcode_viewfinder, onPressed: starting ? null : _scan),
+                      IosButton(label: 'Scan QR Code', icon: CupertinoIcons.qrcode_viewfinder, onPressed: starting || !named ? null : _scan),
                       const SizedBox(height: 8),
-                      IosButton(label: 'Paste & Connect', icon: CupertinoIcons.doc_on_clipboard, tinted: true, onPressed: starting ? null : _paste),
+                      IosButton(label: mobile ? 'Connect to a Code' : 'Paste & Connect', icon: CupertinoIcons.link, tinted: true, onPressed: starting || !named ? null : _paste),
+                      if (mobile) ...[
+                        const SizedBox(height: 8),
+                        IosButton(label: 'Copy My Code', icon: CupertinoIcons.doc_on_doc, tinted: true, onPressed: running ? _copyCode : null),
+                      ],
                     ]),
             ),
-            IosSection(header: 'Server', children: [
+            if (!mobile) IosSection(header: 'Server', children: [
               if (running)
                 IosRow(
                   leading: IosIconBadge(CupertinoIcons.stop_fill, ios.red),
@@ -169,7 +247,8 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
                 IosRow(
                   leading: IosIconBadge(CupertinoIcons.play_fill, ios.green),
                   title: starting ? 'Starting…' : 'Start Server',
-                  onTap: starting ? null : app.startServer,
+                  subtitle: named ? null : AppState.nameRequiredMessage,
+                  onTap: starting || !named ? null : app.startServer,
                 ),
               if (running)
                 IosRow(
@@ -191,7 +270,8 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
                   },
                 ),
             ]),
-            IosSection(
+            if (!mobile)
+              IosSection(
               header: 'This device',
               footer: Platform.isIOS ? 'Files shared from this iPhone live in the Files app under WarpFTP.' : null,
               children: [
@@ -211,7 +291,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
                       focusNode: _nameFocus,
                       maxLength: 32,
                       textAlign: TextAlign.end,
-                      placeholder: app.defaultDeviceName,
+                      placeholder: 'Required',
                       decoration: null,
                       style: TextStyle(color: ios.secondary, fontSize: 17),
                       onSubmitted: (_) => _saveName(),
@@ -231,7 +311,7 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _qrCard(BuildContext context, Ios ios, bool running, bool paired, bool starting, String status) {
+  Widget _qrCard(BuildContext context, Ios ios, bool running, bool paired, bool starting, String status, bool mobile) {
     final dotActive = running || paired;
     return IosSection(
       children: [
@@ -280,6 +360,14 @@ class _SharePageState extends State<SharePage> with WidgetsBindingObserver {
               const SizedBox(width: 6),
               Flexible(child: Text(status, textAlign: TextAlign.center, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: ios.label))),
             ]),
+            if (mobile && !paired && running)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('Scan this on the other device, or connect to the code it shows.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: ios.secondary)),
+              ),
+            // No Start/Stop on phones: if there is no network the server comes up by itself, this just retries now.
+            if (mobile && !running && !starting && app.hasDeviceName)
+              CupertinoButton(padding: const EdgeInsets.only(top: 6), minimumSize: const Size(32, 32), onPressed: app.startServer, child: const Text('Try Again')),
           ]),
         ),
       ],

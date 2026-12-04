@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,6 +12,17 @@ class Settings {
 
   String get sharedFolder => _p.getString('sharedFolder') ?? '';
   set sharedFolder(String v) => _p.setString('sharedFolder', v);
+
+  /// Stable random id of this install: the `from` / `to` of WebSocket commands.
+  String get deviceId {
+    var id = _p.getString('deviceId') ?? '';
+    if (id.isEmpty) {
+      final r = Random.secure();
+      id = List.generate(8, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      _p.setString('deviceId', id);
+    }
+    return id;
+  }
 
   String get deviceName => _p.getString('deviceName') ?? '';
   set deviceName(String v) => _p.setString('deviceName', v.length > 32 ? v.substring(0, 32) : v);

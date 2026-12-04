@@ -137,6 +137,9 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   }
 
   @override
+  String get deviceId => settings.deviceId;
+
+  @override
   String get deviceName => settings.deviceName.trim().isEmpty ? defaultDeviceName : settings.deviceName.trim();
 
   /// A server can only run, and a connection only be made, once the user has named this device.
@@ -299,7 +302,10 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
       hub.beginExternal(e.id, e.cmd == 'RETR', e.path);
     } else {
       hub.endExternal(e.id, e.ok);
-      if (e.cmd != 'RETR') _folderChanged.add((remote: false, path: p.posix.dirname(e.path)));
+      if (e.cmd != 'RETR') {
+        _folderChanged.add((remote: false, path: p.posix.dirname(e.path)));
+        _session?.notify({'type': 'refresh', 'owner': 'me', 'path': p.posix.dirname(e.path)}); // a third-party client changed our share
+      }
     }
   }
 
@@ -311,8 +317,10 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
     }
     if (t.outgoing) {
       _folderChanged.add((remote: true, path: t.destDir));
+      announceDirChanged(remote: true, path: t.destDir);
     } else {
       _folderChanged.add((remote: false, path: t.destDir));
+      announceDirChanged(remote: false, path: t.destDir);
     }
     PlatformServices.instance.notifyTransferDone(t, true);
   }
@@ -417,6 +425,47 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   @override
   void onXfer(Map<String, dynamic> m) => hub.applyRemote(m);
+
+  // ---- directory sync over the WebSocket ---------------------------------------------------
+
+  /// `{"type":"refresh","owner":"me"|"you","path":"/x/y"}` - a directory changed; re-list it if it is on screen.
+  /// `owner` is relative to the sender: "me" = a folder in the sender's share (so the receiver refreshes its
+  /// pane for the other device), "you" = a folder in the receiver's share (the receiver's own files pane).
+  /// `path` is FTP-style inside that share; "" or "/" is the shared folder itself.
+  @override
+  void onRefresh(Map<String, dynamic> m) {
+    final owner = m['owner'], raw = m['path'];
+    if (raw is! String || (owner != 'me' && owner != 'you')) return;
+    final path = _ftpNorm(raw);
+    try {
+      _folderChanged.add(owner == 'you' ? (remote: false, path: _jail(path)) : (remote: true, path: path));
+    } catch (e, st) {
+      appLog.error('refresh', e, st, 'Ignoring refresh for "$raw"');
+    }
+  }
+
+  static String _ftpNorm(String s) => '/${s.replaceAll('\\', '/').split('/').where((e) => e.isNotEmpty && e != '.').join('/')}';
+
+  /// Tells the paired device that a directory changed, so it can refresh it on screen.
+  /// [remote] false: [path] is a local folder of this device; true: an FTP path in the peer's share.
+  void announceDirChanged({required bool remote, required String path}) {
+    final s = _session;
+    if (s == null || !s.isPaired) return;
+    String? ftp;
+    if (remote) {
+      ftp = _ftpNorm(path);
+    } else {
+      final root = p.normalize(p.absolute(settings.sharedFolder));
+      final x = p.normalize(p.absolute(path));
+      if (x == root) {
+        ftp = '/';
+      } else if (p.isWithin(root, x)) {
+        ftp = '/${p.split(p.relative(x, from: root)).join('/')}';
+      }
+    }
+    if (ftp == null) return; // outside the shared folder: the peer cannot see it anyway
+    s.notify({'type': 'refresh', 'owner': remote ? 'you' : 'me', 'path': ftp});
+  }
 
   @override
   void onBundleRequest(Map<String, dynamic> m, Future<void> Function(Map<String, dynamic>) reply) async {

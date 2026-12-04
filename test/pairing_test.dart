@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:warpftp/app_state.dart';
 import 'package:warpftp/protocol/connection_info.dart';
@@ -75,6 +76,35 @@ void main() {
     // other direction
     await a.connect(b.connection!);
     await until(() => a.isPaired && b.isPaired, what: 'paired again');
+  });
+
+  test('refresh messages travel both ways; unknown types and bad paths are ignored', () async {
+    await b.connect(a.connection!);
+    await until(() => a.isPaired && b.isPaired, what: 'paired');
+    final seenA = <({bool remote, String path})>[], seenB = <({bool remote, String path})>[];
+    final subA = a.folderChanged.listen(seenA.add), subB = b.folderChanged.listen(seenB.add);
+
+    // b changed something inside a's share (b's remote pane): a must refresh its local folder
+    b.announceDirChanged(remote: true, path: '/docs/');
+    await until(() => seenA.any((e) => !e.remote && e.path == p.join(a.sharedFolder, 'docs')), what: 'a refreshes /docs');
+
+    // a changed its own folder: b must refresh its remote pane at the same FTP path
+    final dir = p.join(a.sharedFolder, 'x', 'y');
+    Directory(dir).createSync(recursive: true);
+    a.announceDirChanged(remote: false, path: dir);
+    await until(() => seenB.any((e) => e.remote && e.path == '/x/y'), what: 'b refreshes /x/y');
+
+    // a folder outside the share is never announced; unknown commands are ignored without breaking the link
+    final before = seenB.length;
+    a.announceDirChanged(remote: false, path: Directory.systemTemp.path);
+    a.session!.notify({'type': 'no-such-type', 'k': 1});
+    a.session!.notify({'type': 'refresh', 'owner': 'you', 'path': '/../../etc'}); // escapes b's share: must not crash
+    a.session!.notify({'type': 'refresh', 'owner': 'nobody', 'path': '/x'});
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(seenB.length, before);
+    expect(a.isPaired && b.isPaired, true);
+    await subA.cancel();
+    await subB.cancel();
   });
 
   test('wrong key -> rejected, second peer -> already paired', () async {

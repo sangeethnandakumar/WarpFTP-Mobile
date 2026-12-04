@@ -238,6 +238,7 @@ class _FilePaneState extends State<FilePane> {
   }
 
   Future<void> _load({bool silent = false}) async {
+    if (!_inRoot(_path)) _path = app.sharedFolder; // never list anything outside the shared folder on phones
     final gen = ++_gen;
     if (!silent) {
       setState(() {
@@ -321,7 +322,7 @@ class _FilePaneState extends State<FilePane> {
   }
 
   bool get _atRoot => remote ? _path == '/' : (p.dirname(_path) == _path || !_inRoot(p.dirname(_path)));
-  void _up() => _go(remote ? _normRemote(p.posix.dirname(_path)) : p.dirname(_path));
+  void _up() => _atRoot ? null : _go(remote ? _normRemote(p.posix.dirname(_path)) : p.dirname(_path));
 
   String _join(String name) => remote ? (_path == '/' ? '/$name' : '$_path/$name') : p.join(_path, name);
 
@@ -392,6 +393,7 @@ class _FilePaneState extends State<FilePane> {
         e.isDir ? await Directory(from).rename(to) : await File(from).rename(to);
       }
       await _load(silent: true);
+      app.announceDirChanged(remote: remote, path: _path);
     } catch (ex, st) {
       appLog.error('files', ex, st, 'Rename failed');
       if (mounted) await iosAlert(context, 'Rename failed', '$ex');
@@ -413,6 +415,7 @@ class _FilePaneState extends State<FilePane> {
         await Directory(_join(name)).create();
       }
       await _load(silent: true);
+      app.announceDirChanged(remote: remote, path: _path);
     } catch (ex, st) {
       appLog.error(remote ? 'files-remote' : 'files-local', ex, st, 'Create folder "$name" in $_path failed');
       if (mounted) await iosAlert(context, 'Couldn\'t create the folder', '$ex');
@@ -441,6 +444,7 @@ class _FilePaneState extends State<FilePane> {
       }
       setState(() => _sel.clear());
       await _load(silent: true);
+      app.announceDirChanged(remote: remote, path: _path);
     } catch (ex, st) {
       appLog.error('files', ex, st, 'Delete failed');
       if (mounted) await iosAlert(context, 'Delete failed', '$ex');

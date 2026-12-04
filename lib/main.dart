@@ -11,6 +11,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'app_state.dart';
 import 'services/app_log.dart';
 import 'services/platform_services.dart';
+import 'transfers/models.dart';
 import 'ui/files_page.dart';
 import 'ui/ios.dart';
 import 'ui/logs_page.dart';
@@ -74,7 +75,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int _index = 0; // index into the *visible* destination list
   bool _wasPaired = false;
   StreamSubscription? _net;
-  Timer? _autoSwitch;
+  Timer? _autoSwitch, _backToFiles;
+  // Tab positions while paired: Share 0, Files 1, Transfers 2, Settings 3, Logs 4.
+  static const _filesTab = 1, _transfersTab = 2;
+  bool _xfersBusy = false; // a transfer is currently moving
+  bool _autoOnTransfers = false; // we moved the user to Transfers by ourselves
+  DateTime _busySince = DateTime.now();
 
   @override
   void initState() {
@@ -92,6 +98,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     app.removeListener(_onApp);
     _net?.cancel();
     _autoSwitch?.cancel();
+    _backToFiles?.cancel();
     super.dispose();
   }
 
@@ -108,6 +115,32 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       setState(() => _index = 0);
     }
     _wasPaired = paired;
+    if (paired) _followTransfers();
+  }
+
+  /// Quick help: when a transfer starts while the user is browsing files, show it; when it finishes
+  /// (without errors) go back to Files. Any manual tab change takes over from this.
+  void _followTransfers() {
+    final busy = app.hub.items.any((i) => i.state == TState.queued || i.state == TState.connecting || i.state == TState.running);
+    if (busy == _xfersBusy) return;
+    _xfersBusy = busy;
+    if (busy) {
+      _backToFiles?.cancel();
+      _busySince = DateTime.now();
+      if (_index == _filesTab) {
+        setState(() => _index = _transfersTab);
+        _autoOnTransfers = true;
+      }
+    } else if (_autoOnTransfers) {
+      // short delay so a queue moving on to its next item does not flicker between tabs
+      _backToFiles?.cancel();
+      _backToFiles = Timer(const Duration(milliseconds: 900), () {
+        if (!mounted || _xfersBusy || !_autoOnTransfers) return;
+        _autoOnTransfers = false;
+        final failed = app.hub.items.any((i) => i.state == TState.failed && i.started.isAfter(_busySince));
+        if (!failed && _index == _transfersTab) setState(() => _index = _filesTab); // stay put to show errors
+      });
+    }
   }
 
   @override
@@ -143,6 +176,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             index: idx,
             onTap: (i) {
               PlatformServices.instance.hapticLight();
+              _autoOnTransfers = false; // the user is driving now
               setState(() => _index = i);
             },
             items: [for (final d in dests) (label: d.label, icon: d.icon, activeIcon: d.activeIcon, badge: d.badge)],

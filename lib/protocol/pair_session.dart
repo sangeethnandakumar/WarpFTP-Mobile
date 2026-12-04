@@ -7,10 +7,12 @@ import '../services/app_log.dart';
 
 /// Callbacks into the app for everything the session does not handle itself.
 abstract class PairHost {
+  String get deviceId;
   String get deviceName;
   int get ftpPort;
   String get ftpUser;
   String get ftpPass;
+  void onRefresh(Map<String, dynamic> m);
   void onXfer(Map<String, dynamic> m);
   void onBundleRequest(Map<String, dynamic> m, Future<void> Function(Map<String, dynamic>) reply);
   void onUnbundleRequest(Map<String, dynamic> m, Future<void> Function(Map<String, dynamic>) reply);
@@ -27,6 +29,7 @@ class PairSession {
   final PairHost host;
 
   String peerName = '';
+  String peerId = '';
   bool isPaired = false;
   String endReason = '';
   FtpClient? ftp;
@@ -56,6 +59,7 @@ class PairSession {
     _send({
       'type': 'hello',
       'v': 1,
+      'id': host.deviceId,
       'name': host.deviceName,
       'ftp': {'port': host.ftpPort, 'user': host.ftpUser, 'pass': host.ftpPass},
       'caps': ['bundle', 'phase'],
@@ -98,6 +102,7 @@ class PairSession {
     switch (m['type']) {
       case 'hello':
         peerName = (m['name'] as String?) ?? '';
+        peerId = (m['id'] as String?) ?? '';
         final f = m['ftp'];
         if (f is Map) {
           _connectFtp(f['port'] as int, f['user'] as String, f['pass'] as String);
@@ -113,6 +118,8 @@ class PairSession {
         close('The other device disconnected', sendBye: false);
       case 'xfer':
         host.onXfer(m);
+      case 'refresh':
+        if (isPaired) host.onRefresh(m);
       case 'bundle':
         host.onBundleRequest(m, (r) async => _send(r));
       case 'unbundle':

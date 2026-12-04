@@ -167,11 +167,27 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         final idx = _index.clamp(0, dests.length - 1);
         return Scaffold(
           backgroundColor: ios.bg,
-          body: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            transitionBuilder: (c, a) => FadeTransition(opacity: a, child: c),
-            child: KeyedSubtree(key: ValueKey(dests[idx].label), child: dests[idx].page()),
-          ),
+          body: Column(children: [
+            if (app.streaming)
+              Container(
+                width: double.infinity,
+                color: ios.blue,
+                padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 6, 16, 6),
+                child: Text('Streaming a video to ${app.peerName.isEmpty ? 'the other device' : app.peerName} - keep this screen on',
+                    textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: app.streaming,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  transitionBuilder: (c, a) => FadeTransition(opacity: a, child: c),
+                  child: KeyedSubtree(key: ValueKey(dests[idx].label), child: dests[idx].page()),
+                ),
+              ),
+            ),
+          ]),
           bottomNavigationBar: IosTabBar(
             index: idx,
             onTap: (i) {

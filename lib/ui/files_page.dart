@@ -490,7 +490,8 @@ class _FilePaneState extends State<FilePane> {
         if (!remote) a('Send to ${app.peerName.isEmpty ? 'peer' : app.peerName}', CupertinoIcons.paperplane, 'send'),
         if (remote) a('Download', CupertinoIcons.cloud_download, 'download'),
         if (e.isDir && !multi) a('Open', CupertinoIcons.folder_open, 'open'),
-        if (!e.isDir && !multi && previewKind(e.name) != null) a('Preview', CupertinoIcons.eye, 'preview'),
+        if (!multi && _canStream(e)) a('Play', CupertinoIcons.play_circle, 'stream'),
+        if (!e.isDir && !multi && previewKind(e.name) != null) a(_canStream(e) ? 'Preview (download first)' : 'Preview', CupertinoIcons.eye, 'preview'),
         if (!e.isDir && !remote && !multi) a('Open With…', CupertinoIcons.arrow_up_right_square, 'openfile'),
         if (!multi) a('Rename', CupertinoIcons.pencil, 'rename'),
         if (!remote && e.isDir && !multi) a(pinned ? 'Unpin Folder' : 'Pin Folder', CupertinoIcons.pin, 'pin'),
@@ -508,6 +509,8 @@ class _FilePaneState extends State<FilePane> {
         _download(items);
       case 'open':
         _go(_join(e.name));
+      case 'stream':
+        await _stream(e);
       case 'preview':
         await _preview(e);
       case 'openfile':
@@ -525,6 +528,11 @@ class _FilePaneState extends State<FilePane> {
         await _load();
     }
   }
+
+  /// A video in the other device's listing that can be played straight from it, without downloading first.
+  bool _canStream(FtpEntry e) => remote && !e.isDir && app.canStreamFromPeer && streamableVideo(e.name);
+
+  Future<void> _stream(FtpEntry e) => playStream(context, app, name: e.name, ftpPath: _join(e.name), size: e.size);
 
   Future<void> _preview(FtpEntry e) => openPreview(context, app,
       name: e.name, localPath: remote ? null : _join(e.name), remotePath: remote ? _join(e.name) : null, size: e.size);
@@ -764,6 +772,8 @@ class _FilePaneState extends State<FilePane> {
           setState(() => selected ? _sel.remove(e.name) : _sel.add(e.name));
         } else if (e.isDir) {
           _go(_join(e.name));
+        } else if (_canStream(e)) {
+          _stream(e);
         } else if (previewKind(e.name) != null) {
           _preview(e);
         } else if (!remote) {
@@ -792,6 +802,7 @@ class _FilePaneState extends State<FilePane> {
                     if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: ios.secondary)),
                   ]),
                 ),
+                if (_canStream(e)) Icon(CupertinoIcons.play_circle, size: 26, color: ios.blue),
                 if (e.isDir) Icon(CupertinoIcons.chevron_forward, size: 16, color: ios.tertiary),
               ]),
             ),

@@ -7,6 +7,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdfx/pdfx.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../app_state.dart';
@@ -216,14 +217,18 @@ class _PdfViewState extends State<_PdfView> {
 }
 
 class _VideoView extends StatefulWidget {
-  final String path;
-  const _VideoView({required this.path});
+  /// A local file, or (streaming) an HTTP [uri] served by the other device.
+  final String? path;
+  final Uri? uri;
+  /// Streaming only: offered when the stream cannot be played (download it and play the copy instead).
+  final VoidCallback? onDownload;
+  const _VideoView({this.path, this.uri, this.onDownload});
   @override
   State<_VideoView> createState() => _VideoViewState();
 }
 
 class _VideoViewState extends State<_VideoView> {
-  late final VideoPlayerController _c = VideoPlayerController.file(File(widget.path));
+  late final VideoPlayerController _c = widget.uri != null ? VideoPlayerController.networkUrl(widget.uri!) : VideoPlayerController.file(File(widget.path!));
   Object? _error;
   bool _ready = false;
 
@@ -235,10 +240,13 @@ class _VideoViewState extends State<_VideoView> {
       setState(() => _ready = true);
       _c.play();
     }).catchError((Object e) {
+      appLog.error('preview', e, StackTrace.current, widget.uri != null ? 'Streaming video failed' : 'Playing video failed');
       if (mounted) setState(() => _error = e);
     });
     _c.addListener(() {
       if (mounted) setState(() {});
+      final err = _c.value.errorDescription;
+      if (err != null && _error == null && mounted) setState(() => _error = err);
     });
   }
 
@@ -252,7 +260,10 @@ class _VideoViewState extends State<_VideoView> {
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null) return _unsupported(context, widget.path, _error);
+    if (_error != null) {
+      if (widget.uri != null) return _streamFailed(context, _error, widget.onDownload);
+      return _unsupported(context, widget.path!, _error);
+    }
     if (!_ready) return const Center(child: CupertinoActivityIndicator(color: Colors.white));
     final v = _c.value;
     return Column(children: [
@@ -279,6 +290,116 @@ class _VideoViewState extends State<_VideoView> {
       ),
     ]);
   }
+}
+
+Widget _streamFailed(BuildContext context, Object? error, VoidCallback? onDownload) {
+  return Center(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(CupertinoIcons.exclamationmark_circle, size: 48, color: Colors.white54),
+        const SizedBox(height: 10),
+        const Text('Can\'t stream this video', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white)),
+        Padding(padding: const EdgeInsets.only(top: 6), child: Text('$error', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white54, fontSize: 13))),
+        if (onDownload != null) CupertinoButton(onPressed: onDownload, child: const Text('Download and Play Instead')),
+      ]),
+    ),
+  );
+}
+
+/// Plays a video that lives on the paired device by streaming it over HTTP (no full download first).
+class VideoStreamPage extends StatefulWidget {
+  final AppState app;
+  final Uri uri;
+  final String name;
+  final VoidCallback? onDownload;
+  const VideoStreamPage({super.key, required this.app, required this.uri, required this.name, this.onDownload});
+  @override
+  State<VideoStreamPage> createState() => _VideoStreamPageState();
+}
+
+class _VideoStreamPageState extends State<VideoStreamPage> {
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.app.addListener(_check);
+  }
+
+  @override
+  void dispose() {
+    widget.app.removeListener(_check);
+    super.dispose();
+  }
+
+  /// Unpair / bye / socket closed: stop playing (popping the page disposes the player).
+  void _check() {
+    if (!_closing && !widget.app.isPaired && mounted) {
+      _closing = true;
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = Ios.of(context);
+    return CupertinoPageScaffold(
+      backgroundColor: Colors.black,
+      navigationBar: CupertinoNavigationBar(
+        backgroundColor: ios.bar,
+        border: Border(bottom: BorderSide(color: ios.separator, width: Ios.hairline)),
+        middle: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      child: SafeArea(
+        child: _VideoView(
+          uri: widget.uri,
+          onDownload: widget.onDownload == null
+              ? null
+              : () {
+                  Navigator.of(context).pop();
+                  widget.onDownload!();
+                },
+        ),
+      ),
+    );
+  }
+}
+
+/// Video types the platform's player handles when streamed (iOS' AVPlayer: no mkv / avi / webm).
+bool streamableVideo(String name) {
+  final e = p.extension(name).replaceFirst('.', '').toLowerCase();
+  if (Platform.isIOS) return const {'mp4', 'm4v', 'mov'}.contains(e);
+  return const {'mp4', 'm4v', 'mov', 'mkv', 'webm', '3gp'}.contains(e);
+}
+
+/// Streams [ftpPath] from the paired device and plays it. Desktop has no in-app player, so the
+/// stream URL opens in the system's default player instead.
+Future<void> playStream(BuildContext context, AppState app, {required String name, required String ftpPath, int size = 0}) async {
+  final uri = app.streamUri(ftpPath);
+  if (uri == null) {
+    await openPreview(context, app, name: name, remotePath: ftpPath, size: size);
+    return;
+  }
+  if (!(Platform.isAndroid || Platform.isIOS || Platform.isMacOS)) {
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) throw 'No player available';
+    } catch (e, st) {
+      appLog.error('preview', e, st, 'Opening the stream failed');
+      if (context.mounted) await iosAlert(context, 'Couldn\'t play the video', '$e');
+    }
+    return;
+  }
+  await Navigator.of(context, rootNavigator: true).push(CupertinoPageRoute<void>(
+    builder: (_) => VideoStreamPage(
+      app: app,
+      uri: uri,
+      name: name,
+      onDownload: () {
+        if (context.mounted) openPreview(context, app, name: name, remotePath: ftpPath, size: size);
+      },
+    ),
+  ));
 }
 
 class _ZipView extends StatefulWidget {

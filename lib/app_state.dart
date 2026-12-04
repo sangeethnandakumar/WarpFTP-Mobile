@@ -196,6 +196,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
       final wsPort = await findFreePort(_ftpPortActual + 1);
       _control
         ..onLog = appLog.add
+        ..shareRoot = (() => settings.sharedFolder)
+        ..onStream = _onStreamActivity
         ..hasSession = (() => _session != null)
         ..onPeer = _onIncomingPeer;
       _wsPort = await _control.start(wsPort, _password);
@@ -394,6 +396,8 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
   // ---- PairHost ---------------------------------------------------------------------------
 
   @override
+  int get wsPort => _wsPort;
+  @override
   int get ftpPort => _ftpPortActual;
   @override
   String get ftpUser => 'warp';
@@ -425,6 +429,47 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   @override
   void onXfer(Map<String, dynamic> m) => hub.applyRemote(m);
+
+  // ---- video streaming (HTTP GET /stream on the control server) ----------------------------
+
+  int _streams = 0;
+  Timer? _streamIdle;
+  /// True while the peer is streaming one of our videos: keep the screen on and say so in the UI.
+  bool streaming = false;
+
+  void _onStreamActivity(bool active) {
+    _streams += active ? 1 : -1;
+    if (active) {
+      _streamIdle?.cancel();
+      if (!streaming) {
+        streaming = true;
+        _wake(true);
+        notifyListeners();
+      }
+    } else if (_streams <= 0) {
+      _streams = 0;
+      _streamIdle?.cancel();
+      // a player issues many short range requests: only call it finished after a quiet moment
+      _streamIdle = Timer(const Duration(seconds: 5), () {
+        streaming = false;
+        if (!settings.keepAwake || !serverRunning) _wake(false);
+        notifyListeners();
+      });
+    }
+  }
+
+  /// Screen wake lock; failures (no platform support, tests) are not worth reporting.
+  void _wake(bool on) => Future<void>.sync(() => on ? WakelockPlus.enable() : WakelockPlus.disable()).catchError((Object _) {});
+
+  /// Can the paired device's videos be played straight from it (it sent its `ws` port and password)?
+  bool get canStreamFromPeer => _session?.canStream ?? false;
+
+  /// `http://<peer>:<ws>/stream?key=<pass>&path=<ftp path>` for a file in the peer's share.
+  Uri? streamUri(String ftpPath) {
+    final s = _session;
+    if (s == null || !s.canStream) return null;
+    return Uri(scheme: 'http', host: s.peerHost, port: s.peerWsPort, path: '/stream', queryParameters: {'key': s.peerFtpPass, 'path': ftpPath});
+  }
 
   // ---- directory sync over the WebSocket ---------------------------------------------------
 
@@ -588,6 +633,7 @@ class AppState extends ChangeNotifier implements PairHost, RunnerHost {
 
   @override
   void dispose() {
+    _streamIdle?.cancel();
     _evSub?.cancel();
     _finSub?.cancel();
     super.dispose();

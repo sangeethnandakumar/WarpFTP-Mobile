@@ -9,6 +9,7 @@ import '../services/app_log.dart';
 abstract class PairHost {
   String get deviceId;
   String get deviceName;
+  int get wsPort;
   int get ftpPort;
   String get ftpUser;
   String get ftpPass;
@@ -30,6 +31,7 @@ class PairSession {
 
   String peerName = '';
   String peerId = '';
+  int peerWsPort = 0; // the peer's control-server port: it also serves GET /stream for video preview
   bool isPaired = false;
   String endReason = '';
   FtpClient? ftp;
@@ -50,6 +52,9 @@ class PairSession {
   String get peerFtpUser => _ftpUser;
   String get peerFtpPass => _ftpPass;
 
+  /// True once the peer told us its `ws` port and password: its videos can be streamed over HTTP.
+  bool get canStream => isPaired && peerWsPort > 0 && _ftpPass.isNotEmpty;
+
   void start() {
     _ws.listen(_onData, onDone: () => close('The other device disconnected', sendBye: false),
         onError: (e, st) {
@@ -61,8 +66,9 @@ class PairSession {
       'v': 1,
       'id': host.deviceId,
       'name': host.deviceName,
+      'ws': host.wsPort,
       'ftp': {'port': host.ftpPort, 'user': host.ftpUser, 'pass': host.ftpPass},
-      'caps': ['bundle', 'phase'],
+      'caps': ['bundle', 'phase', 'stream'],
     });
     _handshakeTimer = Timer(const Duration(seconds: 15), () {
       if (!isPaired) close('Handshake timed out');
@@ -103,6 +109,7 @@ class PairSession {
       case 'hello':
         peerName = (m['name'] as String?) ?? '';
         peerId = (m['id'] as String?) ?? '';
+        peerWsPort = m['ws'] is int ? m['ws'] as int : 0;
         final f = m['ftp'];
         if (f is Map) {
           _connectFtp(f['port'] as int, f['user'] as String, f['pass'] as String);

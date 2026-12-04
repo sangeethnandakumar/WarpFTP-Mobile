@@ -107,6 +107,61 @@ void main() {
     await subB.cancel();
   });
 
+  test('GET /stream serves ranges, rejects bad keys and traversal, and the peer can build the URL', () async {
+    final data = (await mk(p.join(b.sharedFolder, 'Movies', 'a.mp4'), 5000, seed: 7)).readAsBytesSync();
+    await a.connect(b.connection!);
+    await until(() => a.isPaired && b.isPaired, what: 'paired');
+
+    // hello carried ws + pass, so a can build the URL to b's /stream
+    expect(a.canStreamFromPeer, true);
+    final uri = a.streamUri('/Movies/a.mp4')!;
+    expect((uri.scheme, uri.host, uri.port, uri.path), ('http', '127.0.0.1', b.connection!.wsPort, '/stream'));
+    expect(uri.queryParameters, {'key': b.connection!.pass, 'path': '/Movies/a.mp4'});
+
+    final http = HttpClient();
+    Future<(HttpClientResponse, List<int>)> get(Uri u, {String? range, String method = 'GET'}) async {
+      final req = await http.openUrl(method, u);
+      if (range != null) req.headers.set('range', range);
+      final res = await req.close();
+      final body = <int>[];
+      await for (final c in res) {
+        body.addAll(c);
+      }
+      return (res, body);
+    }
+
+    var (r, body) = await get(uri, range: 'bytes=0-99');
+    expect(r.statusCode, 206);
+    expect(r.headers.value('content-range'), 'bytes 0-99/5000');
+    expect(r.headers.value('accept-ranges'), 'bytes');
+    expect(body, data.sublist(0, 100));
+
+    (r, body) = await get(uri, range: 'bytes=4900-');
+    expect((r.statusCode, r.headers.value('content-range')), (206, 'bytes 4900-4999/5000'));
+    expect(body, data.sublist(4900));
+
+    (r, body) = await get(uri, range: 'bytes=-10'); // the last 10 bytes
+    expect(r.statusCode, 206);
+    expect(body, data.sublist(4990));
+
+    (r, body) = await get(uri); // no Range: the whole file
+    expect((r.statusCode, body.length), (200, 5000));
+    expect(r.headers.value('content-type'), 'video/mp4');
+    (r, body) = await get(uri, method: 'HEAD');
+    expect((r.statusCode, r.contentLength, body.length), (200, 5000, 0));
+
+    (r, _) = await get(uri, range: 'bytes=6000-');
+    expect((r.statusCode, r.headers.value('content-range')), (416, 'bytes */5000'));
+
+    Uri urlFor(String key, String path) => uri.replace(queryParameters: {'key': key, 'path': path});
+    expect((await get(urlFor('wrong', '/Movies/a.mp4'))).$1.statusCode, 401);
+    expect((await get(urlFor(b.connection!.pass, '/../secret.txt'))).$1.statusCode, 403);
+    expect((await get(urlFor(b.connection!.pass, '/Movies/.hidden'))).$1.statusCode, 403);
+    expect((await get(urlFor(b.connection!.pass, '/Movies/missing.mp4'))).$1.statusCode, 404);
+    expect((await get(uri, method: 'POST')).$1.statusCode, 405);
+    http.close(force: true);
+  });
+
   test('wrong key -> rejected, second peer -> already paired', () async {
     final bad = ConnectionInfo(a.connection!.host, a.connection!.port, 'warp', 'deadbeef', a.connection!.wsPort);
     await expectLater(b.connect(bad), throwsA(contains('rejected')));
